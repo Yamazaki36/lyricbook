@@ -111,6 +111,15 @@ button { cursor: pointer; }
 .note { color: var(--muted); font-size: .85rem; margin: 0; }
 .status { color: var(--muted); font-size: .85rem; padding-block: 8px; min-height: 1.5em; }
 .status.warn { color: var(--warn); }
+.gh-card {
+  display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: center; justify-content: space-between;
+  border: 1px dashed var(--cue); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px;
+  font-size: .9rem; color: var(--ink);
+}
+.gh-card span { flex: 1 1 200px; min-width: 0; }
+.steps { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; font-size: .92rem; line-height: 1.55; }
+.steps a { color: var(--cue); font-weight: 600; }
+.steps code { font-family: var(--f-roma); font-size: .85em; background: var(--sheet); border: 1px solid var(--rule); border-radius: 5px; padding: 0 4px; }
 .backup { margin-top: 28px; border-top: 1px solid var(--rule); padding-top: 16px; display: grid; gap: 10px; }
 .backup summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
 .backup .row { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -420,6 +429,7 @@ const state = {
   view: 'list', songs: [], current: null, loaded: false, store: 'none', loadNote: '',
   showR: true, showZ: true, scale: 1, active: -1,
   edit: null, romaTouched: false, confirmDelete: false,
+  syncing: false, syncNote: '', lastSync: 0, confirmDisconnect: false,
 };
 
 const LS_KEY = 'lyricbook.v1';
@@ -433,23 +443,138 @@ function savePrefs() { lsSet(LS_PREF, { showR: state.showR, showZ: state.showZ, 
 
 let coll = null; // db collection for this viewer
 
+/* ---------------- GitHub sync ----------------
+   The song list lives in one file (songs.json) in the viewer's private repo.
+   The phone keeps a copy: entries carry `synced` (known to be in the repo) and `dirty` (changed since last push).
+   Deletions made while offline wait in LS_DEL. Every change runs one sync: read file, merge, write if needed. */
+const LS_GH = 'lyricbook.github';
+const LS_DEL = 'lyricbook.pendingDeletes';
+const GH_FILE = 'songs.json';
+let gh = lsGet(LS_GH); // {token, repo}
+const clean = s => ({ id: s.id, title: s.title || '', artist: s.artist || '', lang: s.lang || 'ko', orig: s.orig || '', roma: s.roma || '', zh: s.zh || '', updated: s.updated || 0 });
+
+function b64encode(str) {
+  const bytes = new TextEncoder().encode(str); let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+function b64decode(b64) {
+  const bin = atob(b64.replace(/\s/g, ''));
+  return new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
+}
+async function ghFetch(method, body, auth = gh) {
+  let res;
+  try {
+    res = await fetch(`https://api.github.com/repos/${auth.repo}/contents/${GH_FILE}`, {
+      method, cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + auth.token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) { throw { code: 'network' }; }
+  if (res.ok) return res.json();
+  if (res.status === 401) throw { code: 'bad_token' };
+  if (res.status === 404) throw { code: 'no_repo' };
+  if (res.status === 403 && /contents/i.test(await res.clone().text().catch(() => ''))) throw { code: 'no_write' };
+  if (res.status === 403 || res.status === 429) throw { code: 'rate' };
+  if (res.status === 409 || res.status === 422) throw { code: 'conflict' };
+  throw { code: 'http', status: res.status };
+}
+async function ghRead(auth) {
+  const d = await ghFetch('GET', null, auth);
+  let songs = [];
+  try { const j = JSON.parse(b64decode(d.content || '')); if (Array.isArray(j.songs)) songs = j.songs; } catch (e) {}
+  return { songs: songs.filter(s => s && typeof s.id === 'string' && typeof s.orig === 'string').map(clean), sha: d.sha };
+}
+function ghWrite(songs, sha, message) {
+  const text = JSON.stringify({ songs: songs.map(clean) }, null, 1) + '\n';
+  return ghFetch('PUT', { message, content: b64encode(text), sha });
+}
+function ghMessage(e) {
+  switch (e && e.code) {
+    case 'bad_token': return 'GitHub 钥匙失效了（可能过期），点「连接 GitHub」重新粘一把新的。';
+    case 'no_repo': return '钥匙打不开歌单仓库。检查建钥匙时有没有选 lyricbook-data 这个仓库。';
+    case 'no_write': return '钥匙没有写入权限。建钥匙时 Contents 要选 Read and write。';
+    case 'rate': return 'GitHub 暂时限流了，过几分钟会再同步。';
+    case 'network': return '连不上 GitHub，歌词先存在手机里，下次打开会自动同步。';
+    default: return '同步 GitHub 没成功，歌词先存在手机里，下次打开会再试。';
+  }
+}
+
+let syncChain = Promise.resolve();
+function syncGitHub(message) {
+  if (!gh) return Promise.resolve(false);
+  const run = async () => {
+    state.syncing = true; refreshStatus();
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const { songs: cloud, sha } = await ghRead();
+        const pendingDel = new Set(lsGet(LS_DEL) || []);
+        const byId = new Map(cloud.map(s => [s.id, s]));
+        let changed = false;
+        for (const id of pendingDel) if (byId.delete(id)) changed = true;
+        for (const s of state.songs) {
+          const c = byId.get(s.id);
+          if (!c) { if (!s.synced) { byId.set(s.id, clean(s)); changed = true; } }   // synced but missing = deleted on another phone
+          else if (s.dirty && (s.updated || 0) >= (c.updated || 0)) { byId.set(s.id, clean(s)); changed = true; }
+        }
+        const merged = [...byId.values()];
+        if (changed) {
+          try { await ghWrite(merged, sha, message || '同步歌单'); }
+          catch (e) { if (e.code === 'conflict' && attempt < 2) continue; throw e; }
+        }
+        state.songs = merged.map(s => Object.assign(clean(s), { synced: true, dirty: false }));
+        sortSongs(); lsSet(LS_KEY, state.songs);
+        try { localStorage.removeItem(LS_DEL); } catch (e) {}
+        state.syncNote = ''; state.lastSync = Date.now();
+        return true;
+      }
+    } catch (e) {
+      state.syncNote = ghMessage(e);
+      return false;
+    } finally {
+      state.syncing = false;
+      if (state.current && !state.current.example && !state.current.draft) {
+        const fresh = state.songs.find(s => s.id === state.current.id);
+        if (fresh) state.current = fresh;
+      }
+      refreshStatus();
+    }
+  };
+  const p = syncChain.then(run, run);
+  syncChain = p.catch(() => {});
+  return p;
+}
+
 const store = {
   async save(song) {
     const body = { title: song.title, artist: song.artist, lang: song.lang, orig: song.orig, roma: song.roma, zh: song.zh, updated: Date.now() };
-    if (coll) { await coll.doc(song.id).set(body); return; }
+    if (coll) { await coll.doc(song.id).set(body); return '已保存'; }
+    const local = store.putLocal(Object.assign({ id: song.id }, body));
+    if (!gh) { if (!local) throw { code: 'local' }; return '已保存'; }
+    const ok = await syncGitHub('保存《' + (song.title || '未命名') + '》');
+    return ok ? '已保存到 GitHub' : '先存在手机里了，连上 GitHub 后会自动同步';
+  },
+  putLocal(song) {
     const i = state.songs.findIndex(s => s.id === song.id);
-    const full = Object.assign({ id: song.id }, body);
+    const full = Object.assign(clean(song), { synced: i >= 0 ? !!state.songs[i].synced : false, dirty: true });
     if (i >= 0) state.songs[i] = full; else state.songs.push(full);
     sortSongs();
-    if (!lsSet(LS_KEY, state.songs)) throw { code: 'local' };
+    return lsSet(LS_KEY, state.songs);
   },
   async remove(id) {
     if (coll) { await coll.doc(id).delete(); return; }
-    state.songs = state.songs.filter(s => s.id !== id);
+    const s = state.songs.find(x => x.id === id);
+    state.songs = state.songs.filter(x => x.id !== id);
     lsSet(LS_KEY, state.songs);
+    if (gh && s && s.synced) {
+      lsSet(LS_DEL, [...new Set([...(lsGet(LS_DEL) || []), id])]);
+      syncGitHub('删除《' + (s.title || '未命名') + '》');
+    }
   },
 };
 function sortSongs() { state.songs.sort((a, b) => (b.updated || 0) - (a.updated || 0)); }
+// other views stay as they are while a sync runs; the list shows the sync state
+function refreshStatus() { if (state.view === 'list') render(); }
 function newId() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
 
 async function connect() {
@@ -482,6 +607,7 @@ async function connect() {
     sortSongs();
     state.loaded = true;
     render();
+    syncGitHub();
   }
 }
 
@@ -538,13 +664,63 @@ async function saveDraft() {
   if (!d.title) d.title = d.orig.split('\n').find(Boolean).slice(0, 20);
   const btn = document.getElementById('save-draft'); if (btn) { btn.disabled = true; btn.textContent = '保存中'; }
   try {
-    await store.save(d);
+    const msg = await store.save(d);
     state.current = state.songs.find(s => s.id === d.id) || Object.assign({}, d, { draft: false });
-    render(); toast('已保存');
+    render(); toast(msg);
   } catch (err) { if (btn) { btn.disabled = false; btn.textContent = '保存'; } toast(saveErr(err)); }
 }
 
+function renderGh() {
+  const repo = (gh && gh.repo) || 'Yamazaki36/lyricbook-data';
+  app.innerHTML = `
+    <header class="bar">
+      <button class="icon-btn" id="cancel">取消</button>
+      <h1>连接 GitHub</h1>
+    </header>
+    <div class="form">
+      <p class="note">歌词会存进你的 GitHub 私有仓库。需要一把只能开这个仓库的钥匙，在 GitHub 上建一次就行，大约 2 分钟。</p>
+      <ol class="steps">
+        <li>打开 <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub 新建钥匙页面</a>（Fine-grained token）。</li>
+        <li><b>Token name</b> 随便填，比如「跟唱本」。<b>Expiration</b> 选最长的。</li>
+        <li><b>Repository access</b> 选 <b>Only select repositories</b>，再选 <b>lyricbook-data</b>。</li>
+        <li><b>Permissions</b> 里找到 <b>Contents</b>，改成 <b>Read and write</b>。</li>
+        <li>点最下面的 <b>Generate token</b>，复制 <code>github_pat_</code> 开头的那一串，粘到下面。</li>
+      </ol>
+      <div class="field">
+        <label for="gh-token">钥匙</label>
+        <input id="gh-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…">
+        <p class="hint">钥匙只存在这台手机上。建议也存一份到备忘录或密码管理器，清了缓存要重新粘。</p>
+      </div>
+      <div class="field">
+        <label for="gh-repo">仓库</label>
+        <input id="gh-repo" value="${esc(repo)}" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </div>
+      <div class="actions"><span class="hint" id="gh-msg"></span><button class="btn primary" id="gh-save">连接</button></div>
+    </div>`;
+  document.getElementById('cancel').onclick = () => { state.view = 'list'; render(); };
+  document.getElementById('gh-save').onclick = async () => {
+    const token = document.getElementById('gh-token').value.trim();
+    const repoIn = document.getElementById('gh-repo').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, '');
+    const msg = document.getElementById('gh-msg');
+    if (!token) { msg.textContent = '先把钥匙粘进来'; return; }
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repoIn)) { msg.textContent = '仓库写成「用户名/仓库名」，比如 Yamazaki36/lyricbook-data'; return; }
+    const btn = document.getElementById('gh-save'); btn.disabled = true; btn.textContent = '正在检查…'; msg.textContent = '';
+    const auth = { token, repo: repoIn };
+    try {
+      await ghRead(auth);
+      gh = auth; lsSet(LS_GH, gh);
+      state.syncNote = ''; state.view = 'list'; render();
+      const ok = await syncGitHub('这台手机连上了歌单');
+      toast(ok ? '连好了，歌词已经存到 GitHub' : '钥匙没问题，但这次同步没成功，稍后会再试');
+    } catch (e) {
+      btn.disabled = false; btn.textContent = '连接';
+      msg.textContent = e.code === 'bad_token' ? '钥匙不对，检查一下有没有复制完整。' : ghMessage(e);
+    }
+  };
+}
+
 function render() {
+  if (state.view === 'gh') return renderGh();
   if (state.view === 'paste') return renderPaste();
   if (state.view === 'read') return renderReader();
   if (state.view === 'edit') return renderEditor();
@@ -557,13 +733,26 @@ function renderList() {
   const items = showExample ? [EXAMPLE] : own;
   const storeNote = state.store === 'cloud'
     ? '歌词存在你的账号里，只有你能看到，换手机打开这个链接也在。'
-    : state.store === 'local' ? '歌词只存在这台手机的这个浏览器里，清缓存或换手机会丢。隔段时间点下面的「复制全部歌词备份」，存到备忘录里。' : '';
+    : gh ? '歌词存在你的 GitHub 私有仓库里，手机上也留了一份。这里的备份是额外的保险。'
+    : '歌词现在只存在这台手机的浏览器里，清缓存或换手机会丢。';
+  const keepOpen = document.getElementById('restore');
+  const restoreDraft = keepOpen ? keepOpen.value : '';
+  const backupOpen = !!document.querySelector('details.backup[open]');
+  const pending = state.songs.filter(s => s.dirty).length + (lsGet(LS_DEL) || []).length;
+  let syncLine = '';
+  if (state.store !== 'cloud') {
+    if (!gh) syncLine = `<div class="gh-card"><span>歌词现在只存在手机里。连上 GitHub 后会存进你的私有仓库，换手机、清缓存都不丢。</span><button class="btn" id="gh-connect">连接 GitHub</button></div>`;
+    else if (state.syncing) syncLine = `<div class="status">正在和 GitHub 同步…</div>`;
+    else if (state.syncNote) syncLine = `<div class="status warn" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><span>${esc(state.syncNote)}</span><button class="linkish" id="gh-retry">再同步一次</button>${/钥匙/.test(state.syncNote) ? '<button class="linkish" id="gh-connect">连接 GitHub</button>' : ''}</div>`;
+    else if (state.lastSync) syncLine = `<div class="status">已存到 GitHub · ${new Date(state.lastSync).toTimeString().slice(0, 5)} 同步${pending ? `，还有 ${pending} 处没传上去` : ''}</div>`;
+  }
   app.innerHTML = `
     <header class="bar"><span class="brand">跟唱<b>本</b></span></header>
     <div class="lib-head">
       <p>${state.loaded ? (own.length ? own.length + ' 首歌' : '还没有歌，先看看示例') : '正在打开歌单…'}</p>
       <button class="btn primary" id="add">＋ 粘贴一首歌</button>
     </div>
+    ${syncLine}
     ${state.loadNote ? `<div class="status warn">${esc(state.loadNote)}</div>` : ''}
     <ul class="songs">
       ${items.map(s => `
@@ -585,7 +774,19 @@ function renderList() {
         <textarea id="restore" style="min-height:90px"></textarea>
       </div>
       <div class="row"><button class="btn" id="do-restore">恢复</button></div>
+      ${gh ? `<div class="row" style="align-items:center"><button class="btn danger" id="gh-off">${state.confirmDisconnect ? '确认断开？再点一次' : '断开 GitHub'}</button><span class="hint">只是这台手机不再同步，仓库里的歌词不会删。</span></div>` : ''}
     </details>`;
+  if (backupOpen) app.querySelector('details.backup').open = true;
+  if (restoreDraft) document.getElementById('restore').value = restoreDraft;
+  const gc = document.getElementById('gh-connect'); if (gc) gc.onclick = () => { state.view = 'gh'; render(); window.scrollTo(0, 0); };
+  const gr = document.getElementById('gh-retry'); if (gr) gr.onclick = () => syncGitHub();
+  const go = document.getElementById('gh-off');
+  if (go) go.onclick = () => {
+    if (!state.confirmDisconnect) { state.confirmDisconnect = true; render(); return; }
+    gh = null; state.confirmDisconnect = false; state.syncNote = ''; state.lastSync = 0;
+    try { localStorage.removeItem(LS_GH); } catch (e) {}
+    render(); toast('已断开，这台手机不再同步');
+  };
   app.querySelectorAll('.song-row').forEach(b => b.onclick = () => {
     const id = b.dataset.id;
     state.current = id === 'example' ? EXAMPLE : state.songs.find(s => s.id === id);
@@ -602,15 +803,16 @@ function renderList() {
     try { data = JSON.parse(box.value.trim()); } catch (e) { toast('这段文字不是备份格式，检查一下有没有复制完整'); return; }
     const list = Array.isArray(data?.songs) ? data.songs : null;
     if (!list || !list.length) { toast('备份里没有歌'); return; }
-    let n = 0;
+    let n = 0, ok = true;
     for (const s of list) {
       if (!s || typeof s.orig !== 'string') continue;
-      try {
-        await store.save({ id: typeof s.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s.id) ? s.id : newId(), title: String(s.title || ''), artist: String(s.artist || ''), lang: ['ko','ja','en'].includes(s.lang) ? s.lang : detectLang(s.orig), orig: s.orig, roma: String(s.roma || ''), zh: String(s.zh || '') });
-        n++;
-      } catch (e) { toast(saveErr(e)); return; }
+      ok = store.putLocal({ id: typeof s.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s.id) ? s.id : newId(), title: String(s.title || ''), artist: String(s.artist || ''), lang: ['ko','ja','en'].includes(s.lang) ? s.lang : detectLang(s.orig), orig: s.orig, roma: String(s.roma || ''), zh: String(s.zh || ''), updated: Date.now() }) && ok;
+      n++;
     }
-    box.value = ''; toast('恢复了 ' + n + ' 首'); render();
+    document.getElementById('restore').value = '';
+    if (!gh && !ok) { toast(saveErr({ code: 'local' })); return; }
+    toast('恢复了 ' + n + ' 首'); render();
+    if (gh) syncGitHub('从备份恢复 ' + n + ' 首');
   };
 }
 
@@ -834,10 +1036,10 @@ function renderEditor() {
     if (!e.title) e.title = e.orig.split('\n')[0].slice(0, 20);
     const btn = $('save'); btn.disabled = true; btn.textContent = '保存中';
     try {
-      await store.save(e);
+      const msg = await store.save(e);
       const saved = { id: e.id, title: e.title, artist: e.artist, lang: e.lang, orig: e.orig, roma: e.roma, zh: e.zh, updated: Date.now() };
       state.current = state.songs.find(s => s.id === e.id) || saved;
-      state.view = 'read'; state.active = -1; render(); window.scrollTo(0, 0); toast('已保存');
+      state.view = 'read'; state.active = -1; render(); window.scrollTo(0, 0); toast(msg);
     } catch (err) { btn.disabled = false; btn.textContent = '保存'; toast(saveErr(err)); }
   };
   const del = $('del');
