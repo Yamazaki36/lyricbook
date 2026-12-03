@@ -551,6 +551,12 @@ function parseBlob(raw) {
     // anything else (intro text, headers, notes) is dropped
   }
   flush();
+  // NetEase-style copies end every line with a comma; when most lines do, it's an artifact, not punctuation
+  const full = O.filter(Boolean);
+  if (full.length && full.filter(l => /[,，]\s*$/.test(l)).length >= full.length * 0.6) {
+    const cut = l => l.replace(/\s*[,，]\s*$/, '');
+    for (let i = 0; i < O.length; i++) { O[i] = cut(O[i]); Z[i] = cut(Z[i]); R[i] = cut(R[i]); KN[i] = cut(KN[i]); }
+  }
   const drop = i => { O.splice(i, 1); R.splice(i, 1); Z.splice(i, 1); RB.splice(i, 1); KN.splice(i, 1); };
   while (O.length && O[O.length - 1] === '') drop(O.length - 1);
   let count = O.filter(Boolean).length;
@@ -1842,6 +1848,23 @@ function renderEditor() {
     el.value = el.value.slice(0, st) + cleaned + el.value.slice(en);
     el.selectionStart = el.selectionEnd = st + cleaned.length;
     after();
+  });
+  // a bilingual paste (copied from NetEase etc.: credits, then each original line followed by its Chinese line)
+  // is split like the one-paste page: original here, Chinese below, credits and trailing commas dropped
+  orig.addEventListener('paste', ev => {
+    const text = ev.clipboardData?.getData('text');
+    if (!text) return;
+    const p = parseBlob(text);
+    if (!p.count || !p.zhCount) return;
+    ev.preventDefault(); ev.stopImmediatePropagation();
+    const join = (a, b) => a.trim() ? a.replace(/\s+$/, '') + '\n' + b : b;
+    e.orig = orig.value = join(orig.value, p.orig);
+    e.zh = zh.value = join(zh.value, p.zh);
+    state.romaTouched = false;
+    const msg = `原文 ${p.count} 句、中文 ${p.zhCount} 句，已经分开放好`;
+    if (e.isNew && p.lang !== e.lang) { e.lang = p.lang; e.roma = romanize(e.orig, e.lang); renderEditor(); document.getElementById('regen')?.click(); }
+    else { syncRoma(); e.roma = roma.value; }
+    toast(msg);
   });
   onPaste(orig, () => { e.orig = orig.value; syncRoma(); e.roma = roma.value; });
   onPaste(zh, () => { e.zh = zh.value; hints(); });
