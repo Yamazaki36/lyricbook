@@ -336,11 +336,18 @@ function loadTokenizer() {
   return tokenizerP;
 }
 const PARTICLE = { 'は': 'wa', 'へ': 'e', 'を': 'wo' };
+// does this token belong to the word before it? (auxiliaries, conjunctive particles, suffixes, dependent words)
+// a dependent noun right after a particle starts its own word: "ガキの頃" -> gaki no koro, not gaki nokoro
+function jaAttaches(t, lastPos) {
+  if (t.pos === '名詞' && t.pos_detail_1 === '非自立' && lastPos === '助詞') return false;
+  return t.pos === '助動詞' || (t.pos === '助詞' && t.pos_detail_1 === '接続助詞') ||
+    t.pos_detail_1 === '非自立' || t.pos_detail_1 === '接尾';
+}
 function romanizeJaLine(tok, line, ruby) {
   // each word is a list of segments: kana strings (romanized together, so っ carries over) or ready romaji {r}
   // furigana from the source (ruby, in order) beats the dictionary's reading
   const words = [];
-  let ri = 0;
+  let ri = 0, lastPos = '';
   for (const t of tok.tokenize(line)) {
     const surf = t.surface_form;
     if (/^\s+$/.test(surf)) continue;
@@ -357,11 +364,9 @@ function romanizeJaLine(tok, line, ruby) {
     else seg = t.reading && t.reading !== '*' ? t.reading : surf;
     const prev = words[words.length - 1];
     const lastSeg = prev && prev[prev.length - 1];
-    const attach = prev && (
-      t.pos === '助動詞' || t.pos === '記号' ||
-      (t.pos === '助詞' && t.pos_detail_1 === '接続助詞') ||
-      t.pos_detail_1 === '非自立' || t.pos_detail_1 === '接尾' ||
+    const attach = prev && (t.pos === '記号' || jaAttaches(t, lastPos) ||
       (typeof lastSeg === 'string' && /[ッっ]$/.test(lastSeg)));
+    lastPos = t.pos;
     if (attach) prev.push(seg); else words.push([seg]);
   }
   const wordToRoma = w => {
@@ -421,6 +426,8 @@ function classify(part, lang) {
 // "男(おとこ)の" -> text "男の" + ruby [{base:"男", reading:"おとこ"}]; kana = "おとこの"
 const RE_RUBY = /([一-鿿々]+)\s*[(（]([぀-ヿ]+)[)）]/g;
 function splitRuby(line) {
+  // "キラ(きら)": a katakana word followed by its own hiragana reading; the reading adds nothing, drop it
+  line = line.replace(/([ァ-ヶー]+)\s*[(（]([ぁ-ゖー]+)[)）]/g, (m, k, h) => k.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60)) === h ? k : m);
   const ruby = [];
   const text = line.replace(RE_RUBY, (m, base, reading) => { ruby.push({ base, reading }); return base; });
   const kana = line.replace(RE_RUBY, (m, base, reading) => reading);
@@ -593,11 +600,13 @@ async function lineWords(line, lang) {
   }
   const tok = await loadTokenizer();
   const words = [];
+  let lastPos = '';
   for (const t of tok.tokenize(line)) {
     const surf = t.surface_form;
     if (/^\s+$/.test(surf) || t.pos === '記号') continue;
     const prev = words[words.length - 1];
-    const attach = prev && (t.pos === '助動詞' || (t.pos === '助詞' && t.pos_detail_1 === '接続助詞') || t.pos_detail_1 === '非自立' || t.pos_detail_1 === '接尾');
+    const attach = prev && jaAttaches(t, lastPos);
+    lastPos = t.pos;
     const kana = t.reading && t.reading !== '*' ? t.reading : surf;
     if (attach) { prev.text += surf; prev.kana += kana; continue; }
     const base = t.basic_form && t.basic_form !== '*' ? t.basic_form : surf;
