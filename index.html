@@ -156,6 +156,46 @@ button { cursor: pointer; }
 .hide-r .r, .hide-z .z { display: none; }
 .empty-lyrics { color: var(--muted); padding: 24px 0; }
 
+/* tap-a-line word panel */
+.word-panel { display: grid; gap: 8px; padding: 4px 0 12px; }
+.words { display: flex; flex-wrap: wrap; gap: 8px; }
+.word {
+  display: grid; gap: 1px; padding: 7px 10px; border-radius: 10px; text-decoration: none;
+  background: var(--sheet); border: 1px solid var(--rule); color: var(--ink); min-width: 0;
+}
+.word:active, .word:hover { border-color: var(--cue); }
+.word.minor { opacity: .7; }
+.w-text { font-family: var(--f-orig); font-weight: 700; font-size: 1rem; }
+.w-roma { font-family: var(--f-roma); font-size: .75rem; color: var(--cue); }
+.w-pos { font-size: .72rem; color: var(--muted); }
+
+/* lyrics / notes switch and notes */
+.reader-tabs { margin-top: 12px; max-width: 240px; }
+.notes { display: grid; gap: 22px; padding-block: 8px 12px; }
+.notes section { display: grid; gap: 10px; }
+.notes h3 { margin: 0; font-size: .8rem; letter-spacing: .08em; color: var(--cue); font-weight: 700; }
+.notes h4 { margin: 0 0 4px; font-size: 1rem; }
+.notes p { margin: 0; line-height: 1.7; }
+.n-summary { font-size: 1.02rem; }
+.n-count { color: var(--muted); font-weight: 500; }
+.n-bg p, .n-gram p { color: var(--ink); }
+.n-vocab { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.n-vocab li { display: grid; gap: 3px; padding-block: 10px; border-top: 1px solid var(--rule); }
+.v-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.v-word { font-family: var(--f-orig); font-weight: 700; font-size: 1.12rem; }
+.v-read { font-family: var(--f-roma); font-size: .8rem; color: var(--cue); }
+.v-look { margin-left: auto; font-size: .78rem; color: var(--muted); }
+.v-mean { font-size: .95rem; }
+.v-note { font-size: .85rem; color: var(--muted); line-height: 1.6; }
+.n-gram { display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; background: var(--sheet); border: 1px solid var(--rule); }
+.g-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.g-pat { font-family: var(--f-orig); font-weight: 700; }
+.g-mean { color: var(--cue); font-size: .88rem; }
+.g-ex { display: grid; gap: 2px; font-size: .9rem; border-left: 2px solid var(--rule); padding-left: 10px; }
+.g-exzh { color: var(--muted); font-size: .85rem; }
+.n-src ul { margin: 0; padding-left: 1.2em; font-size: .85rem; }
+.n-src a { color: var(--muted); }
+
 /* editor */
 .form { display: grid; gap: 18px; padding-block: 16px; }
 .field { display: grid; gap: 6px; min-width: 0; }
@@ -493,10 +533,10 @@ function b64decode(b64) {
   const bin = atob(b64.replace(/\s/g, ''));
   return new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
 }
-async function ghFetch(method, body, auth = gh) {
+async function ghFetch(method, body, auth = gh, path = GH_FILE) {
   let res;
   try {
-    res = await fetch(`https://api.github.com/repos/${auth.repo}/contents/${GH_FILE}`, {
+    res = await fetch(`https://api.github.com/repos/${auth.repo}/contents/${path}`, {
       method, cache: 'no-store',
       headers: { Authorization: 'Bearer ' + auth.token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
@@ -520,6 +560,65 @@ function ghWrite(songs, sha, message) {
   const text = JSON.stringify({ songs: songs.map(clean) }, null, 1) + '\n';
   return ghFetch('PUT', { message, content: b64encode(text), sha });
 }
+/* ---------------- study notes ----------------
+   Notes are written by Claude into notes/<song id>.json in the same private repo:
+   { title, updated, summary, background:[{heading,text}], vocab:[{word,reading,meaning,note}],
+     grammar:[{pattern,meaning,explain,example,exampleZh}], sources:[{name,url}] } */
+const notesCache = {};
+async function loadNotes(id) {
+  if (notesCache[id] !== undefined) return notesCache[id];
+  const key = 'lyricbook.notes.' + id;
+  try {
+    const d = await ghFetch('GET', null, gh, 'notes/' + encodeURIComponent(id) + '.json');
+    const n = JSON.parse(b64decode(d.content || ''));
+    notesCache[id] = n; lsSet(key, n); return n;
+  } catch (e) {
+    if (e.code === 'no_repo') { notesCache[id] = null; try { localStorage.removeItem(key); } catch (x) {} return null; } // 404: no notes yet
+    const cached = lsGet(key);
+    if (cached) return cached;
+    throw e;
+  }
+}
+
+/* ---------------- tap a line -> its words ---------------- */
+const JA_POS = { '名詞': '名词', '動詞': '动词', '形容詞': '形容词', '副詞': '副词', '助詞': '助词', '助動詞': '助动词', '接続詞': '连词', '連体詞': '连体词', '感動詞': '感叹词', '接頭詞': '前缀', 'フィラー': '语气词' };
+const dictUrl = (word, lang) => `https://dict.youdao.com/result?word=${encodeURIComponent(word)}&lang=${lang}`;
+async function lineWords(line, lang) {
+  if (lang === 'ko') {
+    return line.split(/\s+/).map(w => w.replace(/[^가-힣A-Za-z0-9']/g, '')).filter(Boolean)
+      .map(w => ({ text: w, roma: /[가-힣]/.test(w) ? romanizeKo(w) : '', look: w, lang: /[가-힣]/.test(w) ? 'ko' : 'en' }));
+  }
+  if (lang === 'en') {
+    return (line.match(/[A-Za-z][A-Za-z']*/g) || []).map(w => ({ text: w, look: w.toLowerCase(), lang: 'en' }));
+  }
+  const tok = await loadTokenizer();
+  const words = [];
+  for (const t of tok.tokenize(line)) {
+    const surf = t.surface_form;
+    if (/^\s+$/.test(surf) || t.pos === '記号') continue;
+    const prev = words[words.length - 1];
+    const attach = prev && (t.pos === '助動詞' || (t.pos === '助詞' && t.pos_detail_1 === '接続助詞') || t.pos_detail_1 === '非自立' || t.pos_detail_1 === '接尾');
+    const kana = t.reading && t.reading !== '*' ? t.reading : surf;
+    if (attach) { prev.text += surf; prev.kana += kana; continue; }
+    const base = t.basic_form && t.basic_form !== '*' ? t.basic_form : surf;
+    words.push({ text: surf, kana, pos: JA_POS[t.pos] || t.pos, base, particle: t.pos === '助詞', lang: /[぀-ヿ一-鿿]/.test(surf) ? 'ja' : 'en' });
+  }
+  return words.map(w => ({
+    text: w.text, roma: w.lang === 'ja' ? (w.particle && PARTICLE[w.text] ? PARTICLE[w.text] : romanizeJa(w.kana)) : '',
+    pos: w.pos, base: w.base !== w.text ? w.base : '', look: w.base, lang: w.lang, particle: w.particle,
+  }));
+}
+function wordPanelHTML(words) {
+  if (!words.length) return '<p class="hint">这句没有可以查的词。</p>';
+  return `<div class="words">${words.map(w => `
+    <a class="word ${w.particle ? 'minor' : ''}" href="${dictUrl(w.look, w.lang)}" target="_blank" rel="noopener">
+      <span class="w-text">${esc(w.text)}</span>
+      ${w.roma ? `<span class="w-roma">${esc(w.roma)}</span>` : ''}
+      ${w.pos || w.base ? `<span class="w-pos">${esc([w.pos, w.base ? '原形 ' + w.base : ''].filter(Boolean).join(' · '))}</span>` : ''}
+    </a>`).join('')}</div>
+    <p class="hint">点词跳到有道词典看中文释义。</p>`;
+}
+
 function ghMessage(e) {
   switch (e && e.code) {
     case 'bad_token': return 'GitHub 钥匙失效了（可能过期），点「连接 GitHub」重新粘一把新的。';
@@ -901,6 +1000,8 @@ function renderReader() {
   if (!s) { state.view = 'list'; return render(); }
   const lines = buildLines(s);
   const isEn = s.lang === 'en';
+  const showTabs = !s.draft && !s.example;
+  const tab = showTabs ? (state.tab || 'lyrics') : 'lyrics';
   document.documentElement.style.setProperty('--scale', state.scale);
   app.innerHTML = `
     <header class="bar">
@@ -917,6 +1018,14 @@ function renderReader() {
       <button class="btn" id="fill-kanji">补全汉字读音</button>
       <span class="hint">第一次要下载约 17MB 的日语词典，之后就快了。整首罗马音会重新生成。</span>
     </div>` : ''}
+    ${showTabs ? `<div class="seg reader-tabs" role="group" aria-label="切换歌词和笔记">
+      <button type="button" data-tab="lyrics" aria-pressed="${tab === 'lyrics'}">歌词</button>
+      <button type="button" data-tab="notes" aria-pressed="${tab === 'notes'}">笔记</button>
+    </div>` : ''}
+    ${tab === 'notes' ? `
+    <h2 class="song-title">${esc(s.title || '未命名')}</h2>
+    <p class="song-artist">${esc(s.artist || '')}</p>
+    <div class="notes" id="notes-box"><p class="hint">正在打开笔记…</p></div>` : `
     <div class="tools">
       ${isEn ? '' : `<button class="chip" id="t-r" aria-pressed="${state.showR}">罗马音</button>`}
       <button class="chip" id="t-z" aria-pressed="${state.showZ}">中文</button>
@@ -928,13 +1037,13 @@ function renderReader() {
     <p class="song-artist">${esc(s.artist || '')}${s.example ? ' · 示例歌词是自带的，不能编辑' : ''}</p>
     <div class="lyrics ${state.showR ? '' : 'hide-r'} ${state.showZ ? '' : 'hide-z'}">
       ${lines.length ? lines.map(l => l === null ? '<div class="stanza-gap"></div>' : `
-        <button class="line ${l.i === state.active ? 'on' : ''}" data-i="${l.i}">
+        <button class="line ${l.i === state.active ? 'on' : ''}" data-i="${l.i}" aria-expanded="${l.i === state.active}">
           <span class="o" lang="${s.lang}">${esc(l.o)}</span>
           ${!isEn && l.r ? `<span class="r">${renderRoma(l.r)}</span>` : ''}
           ${l.z ? `<span class="z">${esc(l.z)}</span>` : ''}
         </button>`).join('') : '<p class="empty-lyrics">这首还没有歌词，点右上角「编辑」贴进去。</p>'}
     </div>
-    <p class="note" style="margin-top:20px">点一句歌词可以高亮，跟唱时不容易看串行。</p>`;
+    <p class="note" style="margin-top:20px">点一句歌词，会拆成一个个词，点词能查中文意思。</p>`}`;
   document.getElementById('back').onclick = () => { state.view = 'list'; render(); window.scrollTo(0, 0); };
   const e = document.getElementById('edit'); if (e) e.onclick = () => openEditor(s);
   const sd = document.getElementById('save-draft'); if (sd) sd.onclick = saveDraft;
@@ -950,15 +1059,61 @@ function renderReader() {
     try { await store.save(updated); state.current = state.songs.find(x => x.id === s.id) || updated; render(); toast('读音补好了'); }
     catch (err) { fk.disabled = false; fk.textContent = '补全汉字读音'; toast(saveErr(err)); }
   };
+  app.querySelectorAll('.reader-tabs button').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; state.active = -1; render(); });
+  if (tab === 'notes') { fillNotes(s); return; }
   const tr = document.getElementById('t-r');
   if (tr) tr.onclick = () => { state.showR = !state.showR; savePrefs(); render(); };
   document.getElementById('t-z').onclick = () => { state.showZ = !state.showZ; savePrefs(); render(); };
   document.getElementById('sz-').onclick = () => { state.scale = Math.max(.8, +(state.scale - .1).toFixed(2)); savePrefs(); render(); };
   document.getElementById('sz+').onclick = () => { state.scale = Math.min(1.8, +(state.scale + .1).toFixed(2)); savePrefs(); render(); };
+  const openPanel = async (b) => {
+    const panel = document.createElement('div');
+    panel.className = 'word-panel';
+    panel.innerHTML = `<p class="hint">${s.lang === 'ja' ? '正在分词…（第一次要加载日语词典）' : '正在分词…'}</p>`;
+    b.after(panel);
+    const lineText = b.querySelector('.o').textContent;
+    try { panel.innerHTML = wordPanelHTML(await lineWords(lineText, s.lang)); }
+    catch (err) { panel.innerHTML = '<p class="hint warn">日语词典没加载上，检查网络后再点一次这句。</p>'; }
+  };
   app.querySelectorAll('.line').forEach(b => b.onclick = () => {
     const i = +b.dataset.i; state.active = state.active === i ? -1 : i;
-    app.querySelectorAll('.line').forEach(x => x.classList.toggle('on', +x.dataset.i === state.active));
+    app.querySelectorAll('.word-panel').forEach(p => p.remove());
+    app.querySelectorAll('.line').forEach(x => { const on = +x.dataset.i === state.active; x.classList.toggle('on', on); x.setAttribute('aria-expanded', on); });
+    if (state.active === i) openPanel(b);
   });
+  const act = app.querySelector('.line.on'); if (act) openPanel(act);
+}
+
+async function fillNotes(s) {
+  const box = document.getElementById('notes-box');
+  const say = html => { if (document.body.contains(box)) box.innerHTML = html; };
+  const ask = `在 Claude 里说「帮我做《${esc(s.title || '这首歌')}》的笔记」，做好会出现在这里。`;
+  if (!gh) { say(`<p class="note">笔记存在你的 GitHub 仓库里，连上 GitHub 才能看。</p>`); return; }
+  let n;
+  try { n = await loadNotes(s.id); }
+  catch (e) { say(`<p class="hint warn">${esc(ghMessage(e))}</p>`); return; }
+  if (!n) { say(`<p class="note">这首还没有笔记。${ask}</p>`); return; }
+  const safeUrl = u => /^https:\/\//.test(u || '') ? u : '';
+  const look = w => dictUrl(w, s.lang === 'en' ? 'en' : s.lang);
+  say(`
+    ${n.summary ? `<p class="n-summary">${esc(n.summary)}</p>` : ''}
+    ${(n.background || []).length ? `<section><h3>背景</h3>${n.background.map(b => `
+      <div class="n-bg">${b.heading ? `<h4>${esc(b.heading)}</h4>` : ''}<p>${esc(b.text)}</p></div>`).join('')}</section>` : ''}
+    ${(n.vocab || []).length ? `<section><h3>词汇 <span class="n-count">${n.vocab.length}</span></h3><ul class="n-vocab">${n.vocab.map(v => `
+      <li>
+        <div class="v-head"><span class="v-word" lang="${s.lang}">${esc(v.word)}</span>${v.reading ? `<span class="v-read">${esc(v.reading)}</span>` : ''}
+          <a class="v-look" href="${look(v.word)}" target="_blank" rel="noopener">查词典</a></div>
+        <div class="v-mean">${esc(v.meaning || '')}</div>
+        ${v.note ? `<div class="v-note">${esc(v.note)}</div>` : ''}
+      </li>`).join('')}</ul></section>` : ''}
+    ${(n.grammar || []).length ? `<section><h3>语法</h3>${n.grammar.map(g => `
+      <div class="n-gram">
+        <div class="g-head"><span class="g-pat" lang="${s.lang}">${esc(g.pattern)}</span>${g.meaning ? `<span class="g-mean">${esc(g.meaning)}</span>` : ''}</div>
+        ${g.explain ? `<p>${esc(g.explain)}</p>` : ''}
+        ${g.example ? `<div class="g-ex"><span lang="${s.lang}">${esc(g.example)}</span>${g.exampleZh ? `<span class="g-exzh">${esc(g.exampleZh)}</span>` : ''}</div>` : ''}
+      </div>`).join('')}</section>` : ''}
+    ${(n.sources || []).filter(x => safeUrl(x.url)).length ? `<section class="n-src"><h3>资料来源</h3><ul>${n.sources.filter(x => safeUrl(x.url)).map(x => `<li><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name || x.url)}</a></li>`).join('')}</ul></section>` : ''}
+    <p class="hint">${n.updated ? '笔记更新于 ' + esc(n.updated) + '。' : ''}想补充或改哪里，在 Claude 里跟我说。</p>`);
 }
 
 function openEditor(song) {
