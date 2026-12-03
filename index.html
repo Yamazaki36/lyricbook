@@ -219,6 +219,28 @@ button { cursor: pointer; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
 .actions .right { display: flex; gap: 10px; }
 
+/* dictionary pop-up */
+.dict-back { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 30; }
+.dict-sheet {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 31; max-height: 70vh; overflow-y: auto;
+  max-width: 640px; margin: 0 auto; background: var(--paper); color: var(--ink);
+  border-radius: 18px 18px 0 0; border: 1px solid var(--rule); border-bottom: 0;
+  padding: 16px 18px calc(18px + env(safe-area-inset-bottom, 0px)); display: grid; gap: 12px;
+  box-shadow: 0 -6px 24px rgba(0,0,0,.18);
+}
+.d-head { display: flex; align-items: flex-start; gap: 10px; }
+.d-title { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.d-word { font-family: var(--f-orig); font-weight: 700; font-size: 1.4rem; overflow-wrap: anywhere; }
+.d-sub { font-family: var(--f-roma); font-size: .85rem; color: var(--cue); }
+.d-pos { font-size: .8rem; color: var(--muted); }
+.d-close { border: 0; background: var(--sheet); color: var(--muted); border-radius: 999px; width: 34px; height: 34px; font-size: 1.1rem; flex: none; }
+.d-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.d-list li { display: grid; gap: 3px; padding-block: 9px; border-top: 1px solid var(--rule); }
+.d-entry { font-family: var(--f-orig); font-weight: 700; }
+.d-entry .d-read { font-weight: 400; color: var(--cue); font-size: .85rem; margin-left: 6px; }
+.d-exp { font-size: .95rem; line-height: 1.6; }
+.d-more { font-size: .8rem; color: var(--muted); }
+
 .toast {
   position: fixed; left: 50%; transform: translateX(-50%);
   bottom: calc(20px + env(safe-area-inset-bottom, 0px));
@@ -620,13 +642,104 @@ async function lineWords(line, lang) {
 function wordPanelHTML(words) {
   if (!words.length) return '<p class="hint">这句没有可以查的词。</p>';
   return `<div class="words">${words.map(w => `
-    <a class="word ${w.particle ? 'minor' : ''}" href="${dictUrl(w.look, w.lang)}" target="_blank" rel="noopener">
+    <a class="word ${w.particle ? 'minor' : ''}" href="${dictUrl(w.look, w.lang)}" target="_blank" rel="noopener"
+      data-look="${esc(w.look)}" data-lang="${w.lang}" data-text="${esc(w.text)}" data-roma="${esc(w.roma || '')}" data-pos="${esc(w.pos || '')}" data-base="${esc(w.base || '')}">
       <span class="w-text">${esc(w.text)}</span>
       ${w.roma ? `<span class="w-roma">${esc(w.roma)}</span>` : ''}
       ${w.pos || w.base ? `<span class="w-pos">${esc([w.pos, w.base ? '原形 ' + w.base : ''].filter(Boolean).join(' · '))}</span>` : ''}
     </a>`).join('')}</div>
-    <p class="hint">点词跳到有道词典看中文释义。</p>`;
+    <p class="hint">点词看中文释义（来自有道词典）。</p>`;
 }
+
+/* ---------------- dictionary pop-up ----------------
+   Youdao's pages refuse to be framed and its JSON refuses other sites, but its suggest endpoint answers JSONP.
+   The JSONP script runs inside a sandboxed iframe with no access to this page (so not to the GitHub key);
+   only the plain data comes back through postMessage, and everything shown is escaped. */
+let ydFrame = null, ydSeq = 0;
+const ydWait = new Map();
+function ydFrameReady() {
+  if (ydFrame) return ydFrame.ready;
+  const f = document.createElement('iframe');
+  f.setAttribute('sandbox', 'allow-scripts');
+  f.hidden = true;
+  f.srcdoc = `<script>addEventListener('message', e => {
+    const { id, url } = e.data || {}; if (!id || !/^https:\\/\\/dict\\.youdao\\.com\\//.test(url)) return;
+    window['yd_' + id] = d => parent.postMessage({ id, d }, '*');
+    const sc = document.createElement('script'); sc.src = url + '&callback=yd_' + id;
+    sc.onerror = () => parent.postMessage({ id, err: 1 }, '*'); document.body.appendChild(sc);
+  });<\/script>`;
+  ydFrame = { el: f, ready: new Promise(r => f.onload = r) };
+  document.body.appendChild(f);
+  return ydFrame.ready;
+}
+addEventListener('message', e => {
+  if (!ydFrame || e.source !== ydFrame.el.contentWindow) return;
+  const { id, d, err } = e.data || {}; const w = ydWait.get(id); if (!w) return;
+  ydWait.delete(id); err ? w.reject(new Error('net')) : w.resolve(d);
+});
+async function ydSuggest(word, lang) {
+  await ydFrameReady();
+  const id = ++ydSeq;
+  const url = `https://dict.youdao.com/suggest?num=6&ver=3.0&doctype=json&cache=false&le=${lang}&q=${encodeURIComponent(word)}`;
+  const p = new Promise((resolve, reject) => { ydWait.set(id, { resolve, reject }); setTimeout(() => { if (ydWait.delete(id)) reject(new Error('timeout')); }, 8000); });
+  ydFrame.el.contentWindow.postMessage({ id, url }, '*');
+  const d = await p;
+  const list = (d && d.data && Array.isArray(d.data.entries)) ? d.data.entries : [];
+  return list.filter(x => x && typeof x.entry === 'string').map(x => ({
+    entry: x.entry, explain: String(x.explain || ''),
+    read: typeof x.show === 'string' && x.show.includes('|') ? x.show.split('|')[1].trim() : '',
+  }));
+}
+// Korean words in lyrics carry their particles (길을 = 길 + 을); look up the bare word as well
+const KO_PARTICLES = ['에서는', '에서', '으로', '까지', '부터', '처럼', '에게', '한테', '보다', '이랑', '하고', '마저', '조차', '을', '를', '은', '는', '이', '가', '에', '의', '도', '로', '와', '과', '만', '랑'];
+function koStem(w) {
+  for (const p of KO_PARTICLES) if (w.length > p.length && w.endsWith(p)) return w.slice(0, -p.length);
+  return '';
+}
+function closeDict() { document.querySelectorAll('.dict-back, .dict-sheet').forEach(x => x.remove()); }
+async function openDict(w) {
+  closeDict();
+  const back = document.createElement('div'); back.className = 'dict-back'; back.onclick = closeDict;
+  const sh = document.createElement('div'); sh.className = 'dict-sheet'; sh.setAttribute('role', 'dialog'); sh.setAttribute('aria-label', '词典');
+  const sub = [w.roma, w.read].filter(Boolean).join(' · ');
+  const pos = [w.pos, w.base && w.base !== w.text ? '原形 ' + w.base : ''].filter(Boolean).join(' · ');
+  sh.innerHTML = `
+    <div class="d-head"><div class="d-title">
+      <span class="d-word" lang="${esc(w.lang)}">${esc(w.text || w.look)}</span>
+      ${sub ? `<span class="d-sub">${esc(sub)}</span>` : ''}${pos ? `<span class="d-pos">${esc(pos)}</span>` : ''}
+    </div><button class="d-close" aria-label="关闭">✕</button></div>
+    <div class="d-body"><p class="hint">查词中…</p></div>
+    <a class="d-more" href="${dictUrl(w.look, w.lang)}" target="_blank" rel="noopener">在有道打开完整释义 ↗</a>`;
+  sh.querySelector('.d-close').onclick = closeDict;
+  document.body.append(back, sh);
+  const body = sh.querySelector('.d-body');
+  const stem = w.lang === 'ko' ? koStem(w.look) : '';
+  let items = [];
+  try {
+    const got = await Promise.all([w.look, stem].filter(Boolean).map(q => ydSuggest(q, w.lang)));
+    items = got.flat().filter((x, i, a) => a.findIndex(y => y.entry === x.entry) === i);
+    if (!items.length && w.text && w.text !== w.look) items = await ydSuggest(w.text, w.lang);
+  } catch (e) {
+    if (document.body.contains(body)) body.innerHTML = '<p class="hint warn">没连上有道词典，检查网络后再点一次，或者点下面在有道打开。</p>';
+    return;
+  }
+  if (!document.body.contains(body)) return;
+  if (!items.length) { body.innerHTML = '<p class="hint">有道里没查到这个词，点下面在有道打开试试。</p>'; return; }
+  // exact matches first (the word itself or its base form), then the rest
+  const keys = [w.look, w.text, w.base, stem].filter(Boolean).map(x => x.toLowerCase());
+  items.sort((a, b) => keys.includes(b.entry.toLowerCase()) - keys.includes(a.entry.toLowerCase()));
+  body.innerHTML = `<ul class="d-list">${items.slice(0, 4).map(x => `
+    <li><span class="d-entry" lang="${esc(w.lang)}">${esc(x.entry)}${x.read ? `<span class="d-read">${esc(x.read)}</span>` : ''}</span>
+      <span class="d-exp">${esc(x.explain)}</span></li>`).join('')}</ul>`;
+}
+// any dictionary link on the page opens the pop-up instead of a new window
+document.addEventListener('click', e => {
+  const a = e.target.closest && e.target.closest('a[data-look]');
+  if (!a) return;
+  e.preventDefault(); e.stopPropagation();
+  openDict({ ...a.dataset });
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDict(); });
 
 function ghMessage(e) {
   switch (e && e.code) {
@@ -1111,7 +1224,7 @@ async function fillNotes(s) {
     ${(n.vocab || []).length ? `<section><h3>词汇 <span class="n-count">${n.vocab.length}</span></h3><ul class="n-vocab">${n.vocab.map(v => `
       <li>
         <div class="v-head"><span class="v-word" lang="${s.lang}">${esc(v.word)}</span>${v.reading ? `<span class="v-read">${esc(v.reading)}</span>` : ''}
-          <a class="v-look" href="${look(v.word)}" target="_blank" rel="noopener">查词典</a></div>
+          <a class="v-look" href="${look(v.word)}" target="_blank" rel="noopener" data-look="${esc(v.word)}" data-lang="${s.lang === 'en' ? 'en' : esc(s.lang)}" data-text="${esc(v.word)}" data-read="${esc(v.reading || '')}">查词典</a></div>
         <div class="v-mean">${esc(v.meaning || '')}</div>
         ${v.note ? `<div class="v-note">${esc(v.note)}</div>` : ''}
       </li>`).join('')}</ul></section>` : ''}
