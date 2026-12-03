@@ -221,6 +221,32 @@ button { cursor: pointer; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
 .actions .right { display: flex; gap: 10px; }
 
+/* word book */
+.wb-entry { margin-bottom: 10px; }
+.wb-entry .lang { font-family: var(--f-zh); letter-spacing: 0; }
+.wb-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.wb-list li { display: grid; gap: 3px; padding-block: 12px; border-top: 1px solid var(--rule); }
+.wb-src { font-size: .8rem; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.wb-dots { letter-spacing: 2px; color: var(--cue); }
+.wb-acts { display: flex; gap: 14px; align-items: center; margin-left: auto; }
+.wb-acts button, .wb-acts a { border: 0; background: none; padding: 0; font-size: .82rem; color: var(--cue); font-weight: 600; text-decoration: none; }
+.wb-acts .sure { color: var(--warn); }
+.card {
+  display: grid; gap: 10px; align-content: center; justify-items: center; text-align: center;
+  min-height: 300px; margin-top: 18px; padding: 28px 20px; border-radius: 18px;
+  background: var(--sheet); border: 1px solid var(--rule); width: 100%; color: var(--ink);
+}
+.c-word { font-family: var(--f-orig); font-weight: 700; font-size: 2.2rem; line-height: 1.25; overflow-wrap: anywhere; }
+.c-read { font-family: var(--f-roma); color: var(--cue); font-size: 1rem; }
+.c-base { font-size: .85rem; color: var(--muted); }
+.c-mean { font-size: 1.05rem; line-height: 1.6; }
+.c-src { font-size: .82rem; color: var(--muted); line-height: 1.6; border-top: 1px solid var(--rule); padding-top: 10px; width: 100%; }
+.c-src span { font-family: var(--f-orig); }
+.rv-actions { display: flex; gap: 10px; justify-content: center; margin-top: 16px; flex-wrap: wrap; }
+.rv-actions .btn { flex: 1 1 0; max-width: 150px; padding-inline: 10px; }
+.d-star { border: 0; background: var(--sheet); color: var(--cue); border-radius: 999px; height: 34px; padding: 0 12px; font-size: .85rem; font-weight: 600; flex: none; }
+.d-star[aria-pressed="true"] { background: var(--cue); color: var(--paper); }
+
 /* practice bar: listen / record / check */
 .practice { display: flex; flex-wrap: wrap; gap: 8px; }
 .practice .chip { font-size: .85rem; }
@@ -548,6 +574,7 @@ const state = {
   showR: true, showZ: true, scale: 1, active: -1,
   edit: null, romaTouched: false, confirmDelete: false,
   syncing: false, syncNote: '', lastSync: 0, confirmDisconnect: false, manage: false, confirmDel: null,
+  wbNote: '', wbSynced: 0, wbConfirm: null, review: null,
 };
 
 const LS_KEY = 'lyricbook.v1';
@@ -627,6 +654,98 @@ async function loadNotes(id) {
   }
 }
 
+/* ---------------- word book ----------------
+   Words saved from the dictionary pop-up or from notes. Kept on the phone (LS_WORDS) and in words.json in the
+   private repo. Each entry carries `updated`; the newer copy wins when merging, and deletions stay as
+   {deleted:true} so another phone learns about them. Review: "记住了" moves a word up a level and pushes its
+   next review out (REVIEW_DAYS); "还不熟" sends it back to level 0. */
+const LS_WORDS = 'lyricbook.words';
+const WB_FILE = 'words.json';
+const REVIEW_DAYS = [0, 1, 2, 4, 7, 15, 30];
+const DAY = 86400000;
+const WB_FIELDS = ['id', 'lang', 'word', 'text', 'reading', 'meaning', 'song', 'line', 'added', 'level', 'due', 'updated', 'deleted'];
+const cleanWord = w => { const o = {}; for (const k of WB_FIELDS) if (w[k] !== undefined && w[k] !== null) o[k] = w[k]; return o; };
+const wordbook = {
+  items: (lsGet(LS_WORDS) || []).filter(w => w && typeof w.id === 'string'),
+  live() { return this.items.filter(w => !w.deleted); },
+  key: (lang, word) => lang + ':' + String(word).trim(),
+  get(id) { return this.items.find(w => w.id === id && !w.deleted); },
+  has(lang, word) { return !!this.get(this.key(lang, word)); },
+  due() { const now = Date.now(); return this.live().filter(w => (w.due || 0) <= now); },
+  persist() { lsSet(LS_WORDS, this.items); },
+  touch(w) { w.updated = Date.now(); w.dirty = true; this.persist(); this.sync(); },
+  // returns true when the word is new; an existing word only gets its empty fields filled in
+  add(e) {
+    if (!e.word || !String(e.word).trim()) return false;
+    const id = this.key(e.lang, e.word);
+    const old = this.items.find(w => w.id === id);
+    if (old && !old.deleted) {
+      let ch = false;
+      for (const k of ['meaning', 'reading', 'song', 'line']) if (!old[k] && e[k]) { old[k] = e[k]; ch = true; }
+      if (ch) this.touch(old);
+      return false;
+    }
+    const now = Date.now();
+    const w = { id, lang: e.lang, word: String(e.word).trim(), text: e.text || e.word, reading: e.reading || '', meaning: e.meaning || '', song: e.song || '', line: e.line || '', added: now, level: 0, due: now };
+    if (old) this.items.splice(this.items.indexOf(old), 1);
+    this.items.unshift(w);
+    this.touch(w);
+    return true;
+  },
+  remove(id) { const w = this.get(id); if (!w) return; w.deleted = true; this.touch(w); },
+  grade(id, knew) {
+    const w = this.get(id); if (!w) return;
+    w.level = knew ? Math.min((w.level || 0) + 1, REVIEW_DAYS.length - 1) : 0;
+    w.due = knew ? Date.now() + REVIEW_DAYS[w.level] * DAY : Date.now();
+    this.touch(w);
+  },
+};
+let wbTimer = null, wbChain = Promise.resolve();
+wordbook.sync = function (now) {
+  if (!gh) return;
+  clearTimeout(wbTimer);
+  wbTimer = setTimeout(() => { wbChain = wbChain.then(syncWords, syncWords).catch(() => {}); }, now ? 0 : 1500);
+};
+async function syncWords() {
+  if (!gh) return false;
+  for (let attempt = 0; ; attempt++) {
+    let cloud = [], sha = null;
+    try {
+      const d = await ghFetch('GET', null, gh, WB_FILE);
+      sha = d.sha;
+      const j = JSON.parse(b64decode(d.content || ''));
+      if (Array.isArray(j.words)) cloud = j.words.filter(w => w && typeof w.id === 'string');
+    } catch (e) {
+      if (e.code !== 'no_repo') { state.wbNote = ghMessage(e); refreshWords(); return false; } // 404 = no word book yet
+    }
+    const byId = new Map(cloud.map(w => [w.id, cleanWord(w)]));
+    let changed = false;
+    for (const w of wordbook.items) {
+      const c = byId.get(w.id);
+      if (!c || (w.updated || 0) > (c.updated || 0)) { byId.set(w.id, cleanWord(w)); changed = true; }
+    }
+    const merged = [...byId.values()].sort((a, b) => (b.added || 0) - (a.added || 0));
+    if (changed) {
+      const body = { message: '更新生词本', content: b64encode(JSON.stringify({ words: merged }, null, 1) + '\n') };
+      if (sha) body.sha = sha;
+      try { await ghFetch('PUT', body, gh, WB_FILE); }
+      catch (e) { if (e.code === 'conflict' && attempt < 2) continue; state.wbNote = ghMessage(e); refreshWords(); return false; }
+    }
+    // anything changed on this phone while we were syncing stays, and goes up next time
+    const cur = new Map(wordbook.items.map(w => [w.id, w]));
+    const next = merged.map(m => { const l = cur.get(m.id); return l && (l.updated || 0) > (m.updated || 0) ? l : m; });
+    for (const l of wordbook.items) if (!byId.has(l.id)) next.unshift(l);
+    wordbook.items = next;
+    wordbook.persist();
+    state.wbNote = ''; state.wbSynced = Date.now();
+    if (next.some(w => w.dirty)) wordbook.sync();
+    refreshWords();
+    return true;
+  }
+}
+// the word list and the song list show counts; the flashcard view is left alone so a card doesn't jump
+function refreshWords() { if (state.view === 'words' || state.view === 'list') render(); }
+
 /* ---------------- tap a line -> its words ---------------- */
 const JA_POS = { '名詞': '名词', '動詞': '动词', '形容詞': '形容词', '副詞': '副词', '助詞': '助词', '助動詞': '助动词', '接続詞': '连词', '連体詞': '连体词', '感動詞': '感叹词', '接頭詞': '前缀', 'フィラー': '语气词' };
 const dictUrl = (word, lang) => `https://dict.youdao.com/result?word=${encodeURIComponent(word)}&lang=${lang}`;
@@ -661,7 +780,7 @@ function wordPanelHTML(words) {
   if (!words.length) return '<p class="hint">这句没有可以查的词。</p>';
   return `<div class="words">${words.map(w => `
     <a class="word ${w.particle ? 'minor' : ''}" href="${dictUrl(w.look, w.lang)}" target="_blank" rel="noopener"
-      data-look="${esc(w.look)}" data-lang="${w.lang}" data-text="${esc(w.text)}" data-roma="${esc(w.roma || '')}" data-pos="${esc(w.pos || '')}" data-base="${esc(w.base || '')}">
+      data-look="${esc(w.look)}" data-lang="${w.lang}" data-text="${esc(w.text)}" data-roma="${esc(w.roma || '')}" data-pos="${esc(w.pos || '')}" data-base="${esc(w.base || '')}" data-kana="${esc(w.kana || '')}">
       <span class="w-text">${esc(w.text)}</span>
       ${w.roma ? `<span class="w-roma">${esc(w.roma)}</span>` : ''}
       ${w.pos || w.base ? `<span class="w-pos">${esc([w.pos, w.base ? '原形 ' + w.base : ''].filter(Boolean).join(' · '))}</span>` : ''}
@@ -888,7 +1007,7 @@ async function ydSuggest(word, lang) {
   const d = await p;
   const list = (d && d.data && Array.isArray(d.data.entries)) ? d.data.entries : [];
   return list.filter(x => x && typeof x.entry === 'string').map(x => ({
-    entry: x.entry, explain: String(x.explain || ''),
+    entry: x.entry, explain: [...new Set(String(x.explain || '').split(/;\s*/).map(t => t.trim()).filter(Boolean))].join('；'),
     read: typeof x.show === 'string' && x.show.includes('|') ? x.show.split('|')[1].trim() : '',
   }));
 }
@@ -909,11 +1028,23 @@ async function openDict(w) {
     <div class="d-head"><div class="d-title">
       <span class="d-word" lang="${esc(w.lang)}">${esc(w.text || w.look)}</span>
       ${sub ? `<span class="d-sub">${esc(sub)}</span>` : ''}${pos ? `<span class="d-pos">${esc(pos)}</span>` : ''}
-    </div>${SPEECH_LANG[w.lang] ? '<button class="d-say" aria-label="朗读这个词">▶ 读</button>' : ''}<button class="d-close" aria-label="关闭">✕</button></div>
+    </div><button class="d-star" aria-pressed="false">☆ 收藏</button>${SPEECH_LANG[w.lang] ? '<button class="d-say" aria-label="朗读这个词">▶ 读</button>' : ''}<button class="d-close" aria-label="关闭">✕</button></div>
     <div class="d-body"><p class="hint">查词中…</p></div>
     <a class="d-more" href="${dictUrl(w.look, w.lang)}" target="_blank" rel="noopener">在有道打开完整释义 ↗</a>`;
   sh.querySelector('.d-close').onclick = closeDict;
   const say = sh.querySelector('.d-say'); if (say) say.onclick = () => speak(w.text || w.look, w.lang);
+  // saving: the headword is the base form; what the song sang and its reading go along
+  let head = w.look || w.text;
+  const reading = w.read || (w.lang === 'ja' && w.kana ? toHira(w.kana) + (w.roma ? ' / ' + w.roma : '') : (w.roma || ''));
+  let meaning = w.mean || '';
+  const star = sh.querySelector('.d-star');
+  const paintStar = () => { const on = wordbook.has(w.lang, head); star.setAttribute('aria-pressed', on); star.textContent = on ? '★ 已收藏' : '☆ 收藏'; };
+  paintStar();
+  star.onclick = () => {
+    if (wordbook.has(w.lang, head)) { wordbook.remove(wordbook.key(w.lang, head)); toast('已从生词本移除'); }
+    else { wordbook.add({ lang: w.lang, word: head, text: w.text || head, reading, meaning, song: w.song || '', line: w.line || '' }); toast('已加入生词本'); }
+    paintStar();
+  };
   document.body.append(back, sh);
   const body = sh.querySelector('.d-body');
   const stem = w.lang === 'ko' ? koStem(w.look) : '';
@@ -931,6 +1062,19 @@ async function openDict(w) {
   // exact matches first (the word itself or its base form), then the rest
   const keys = [w.look, w.text, w.base, stem].filter(Boolean).map(x => x.toLowerCase());
   items.sort((a, b) => keys.includes(b.entry.toLowerCase()) - keys.includes(a.entry.toLowerCase()));
+  // Korean: if the dictionary knows the bare word (길) but not the sung form (길을), save the bare word
+  const exact = q => items.find(x => x.entry.toLowerCase() === String(q).toLowerCase());
+  if (stem && !exact(head) && exact(stem)) {
+    const wasSaved = wordbook.has(w.lang, head);
+    if (wasSaved) wordbook.remove(wordbook.key(w.lang, head));
+    head = stem;
+    if (wasSaved) wordbook.add({ lang: w.lang, word: head, text: w.text || head, reading, meaning, song: w.song || '', line: w.line || '' });
+    paintStar();
+  }
+  if (!meaning) {
+    meaning = (exact(head) || items.find(x => keys.includes(x.entry.toLowerCase())) || items[0]).explain;
+    if (wordbook.has(w.lang, head)) wordbook.add({ lang: w.lang, word: head, meaning }); // saved before the meaning arrived
+  }
   body.innerHTML = `<ul class="d-list">${items.slice(0, 4).map(x => `
     <li><span class="d-entry" lang="${esc(w.lang)}">${esc(x.entry)}${x.read ? `<span class="d-read">${esc(x.read)}</span>` : ''}</span>
       <span class="d-exp">${esc(x.explain)}</span></li>`).join('')}</ul>`;
@@ -940,7 +1084,13 @@ document.addEventListener('click', e => {
   const a = e.target.closest && e.target.closest('a[data-look]');
   if (!a) return;
   e.preventDefault(); e.stopPropagation();
-  openDict({ ...a.dataset });
+  const ctx = {};
+  const s = state.current;
+  if (s && !s.example && (state.view === 'read')) ctx.song = s.title || '';
+  const panel = a.closest('.word-panel');
+  const lineEl = panel && panel.previousElementSibling && panel.previousElementSibling.querySelector('.o');
+  if (lineEl) ctx.line = lineEl.textContent;
+  openDict({ ...a.dataset, ...ctx });
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDict(); });
 
@@ -1063,6 +1213,7 @@ async function connect() {
     state.loaded = true;
     render();
     syncGitHub();
+    wordbook.sync(true);
   }
 }
 
@@ -1179,6 +1330,8 @@ function renderGh() {
 
 function render() {
   if (state.view === 'gh') return renderGh();
+  if (state.view === 'words') return renderWords();
+  if (state.view === 'review') return renderReview();
   if (state.view === 'paste') return renderPaste();
   if (state.view === 'read') return renderReader();
   if (state.view === 'edit') return renderEditor();
@@ -1216,6 +1369,12 @@ function renderList() {
     ${syncLine}
     ${state.loadNote ? `<div class="status warn">${esc(state.loadNote)}</div>` : ''}
     ${state.manage && own.length ? '<p class="hint" style="margin:0 0 10px">点「删除」，再点一次「确认删除」就删掉了。</p>' : ''}
+    ${state.manage ? '' : (() => { const n = wordbook.live().length, d = wordbook.due().length; return `
+    <button class="song-row wb-entry" id="open-words">
+      <span class="lang">词</span>
+      <span class="meta"><div class="t">生词本</div><div class="a">${n ? `${n} 个词${d ? ` · 该复习 ${d} 个` : ' · 今天复习完了'}` : '查词时点「☆ 收藏」，词会存到这里'}</div></span>
+      <span aria-hidden="true" style="color:var(--muted)">›</span>
+    </button>`; })()}
     <ul class="songs">
       ${state.manage && own.length ? own.map(s => `
         <li class="song-row manage-row">
@@ -1246,6 +1405,7 @@ function renderList() {
   if (backupOpen) app.querySelector('details.backup').open = true;
   if (restoreDraft) document.getElementById('restore').value = restoreDraft;
   const gc = document.getElementById('gh-connect'); if (gc) gc.onclick = () => { state.view = 'gh'; render(); window.scrollTo(0, 0); };
+  const ow = document.getElementById('open-words'); if (ow) ow.onclick = () => { state.view = 'words'; state.wbConfirm = null; render(); window.scrollTo(0, 0); };
   const gr = document.getElementById('gh-retry'); if (gr) gr.onclick = () => syncGitHub();
   const go = document.getElementById('gh-off');
   if (go) go.onclick = () => {
@@ -1428,10 +1588,10 @@ async function fillNotes(s) {
     ${n.summary ? `<p class="n-summary">${esc(n.summary)}</p>` : ''}
     ${(n.background || []).length ? `<section><h3>背景</h3>${n.background.map(b => `
       <div class="n-bg">${b.heading ? `<h4>${esc(b.heading)}</h4>` : ''}<p>${esc(b.text)}</p></div>`).join('')}</section>` : ''}
-    ${(n.vocab || []).length ? `<section><h3>词汇 <span class="n-count">${n.vocab.length}</span></h3><ul class="n-vocab">${n.vocab.map(v => `
+    ${(n.vocab || []).length ? `<section><h3>词汇 <span class="n-count">${n.vocab.length}</span></h3><button class="linkish" id="vocab-all" style="justify-self:start">＋ 全部加入生词本</button><ul class="n-vocab">${n.vocab.map(v => `
       <li>
         <div class="v-head"><span class="v-word" lang="${s.lang}">${esc(v.word)}</span>${v.reading ? `<span class="v-read">${esc(v.reading)}</span>` : ''}
-          <a class="v-look" href="${look(v.word)}" target="_blank" rel="noopener" data-look="${esc(v.word)}" data-lang="${s.lang === 'en' ? 'en' : esc(s.lang)}" data-text="${esc(v.word)}" data-read="${esc(v.reading || '')}">查词典</a></div>
+          <a class="v-look" href="${look(v.word)}" target="_blank" rel="noopener" data-look="${esc(v.word)}" data-lang="${s.lang === 'en' ? 'en' : esc(s.lang)}" data-text="${esc(v.word)}" data-read="${esc(v.reading || '')}" data-mean="${esc(v.meaning || '')}">查词典</a></div>
         <div class="v-mean">${esc(v.meaning || '')}</div>
         ${v.note ? `<div class="v-note">${esc(v.note)}</div>` : ''}
       </li>`).join('')}</ul></section>` : ''}
@@ -1443,6 +1603,117 @@ async function fillNotes(s) {
       </div>`).join('')}</section>` : ''}
     ${(n.sources || []).filter(x => safeUrl(x.url)).length ? `<section class="n-src"><h3>资料来源</h3><ul>${n.sources.filter(x => safeUrl(x.url)).map(x => `<li><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name || x.url)}</a></li>`).join('')}</ul></section>` : ''}
     <p class="hint">${n.updated ? '笔记更新于 ' + esc(n.updated) + '。' : ''}想补充或改哪里，在 Claude 里跟我说。</p>`);
+  const all = document.getElementById('vocab-all');
+  if (all) all.onclick = () => {
+    const lang = s.lang === 'en' ? 'en' : s.lang;
+    const added = n.vocab.filter(v => wordbook.add({ lang, word: v.word, text: v.word, reading: v.reading || '', meaning: v.meaning || '', song: s.title || '' })).length;
+    toast(added ? `加入了 ${added} 个词` : '这些词都已经在生词本里了');
+  };
+}
+
+function renderWords() {
+  const list = wordbook.live().sort((a, b) => (b.added || 0) - (a.added || 0));
+  const due = wordbook.due().length;
+  const dots = lv => '●'.repeat(lv || 0) + '○'.repeat(REVIEW_DAYS.length - 1 - (lv || 0));
+  const note = !gh ? '没连 GitHub，生词本只存在这台手机里。' : state.wbNote ? state.wbNote : '';
+  app.innerHTML = `
+    <header class="bar">
+      <button class="icon-btn" id="back" aria-label="返回歌单">‹ 歌单</button>
+      <h1>生词本</h1>
+    </header>
+    <div class="lib-head">
+      <p>${list.length ? `${list.length} 个词 · 该复习 ${due} 个` : '还没有词'}</p>
+      <span class="head-actions">
+        ${list.length ? `<button class="btn" id="rv-all">随机抽</button><button class="btn primary" id="rv-due" ${due ? '' : 'disabled'}>复习 ${due}</button>` : ''}
+      </span>
+    </div>
+    ${note ? `<div class="status ${state.wbNote ? 'warn' : ''}">${esc(note)}</div>` : ''}
+    ${list.length ? `<ul class="wb-list">${list.map(w => `
+      <li>
+        <div class="v-head"><span class="v-word" lang="${esc(w.lang)}">${esc(w.text || w.word)}</span>${w.reading ? `<span class="v-read">${esc(w.reading)}</span>` : ''}</div>
+        ${w.text && w.text !== w.word ? `<div class="c-base" style="text-align:left">原形 ${esc(w.word)}</div>` : ''}
+        <div class="v-mean">${w.meaning ? esc(w.meaning) : '<span class="hint">还没有释义，点「查」</span>'}</div>
+        <div class="wb-src">
+          ${w.song ? `<span>《${esc(w.song)}》</span>` : ''}
+          <span class="wb-dots" title="熟练度">${dots(w.level)}</span>
+          <span class="wb-acts">
+            ${SPEECH_LANG[w.lang] ? `<button data-say="${esc(w.id)}">▶ 读</button>` : ''}
+            <a href="${dictUrl(w.word, w.lang)}" data-look="${esc(w.word)}" data-lang="${esc(w.lang)}" data-text="${esc(w.text || w.word)}" data-read="${esc(w.reading || '')}" data-mean="${esc(w.meaning || '')}">查</a>
+            <button data-del="${esc(w.id)}" class="${state.wbConfirm === w.id ? 'sure' : ''}">${state.wbConfirm === w.id ? '确认删除' : '删除'}</button>
+          </span>
+        </div>
+      </li>`).join('')}</ul>` : `<p class="note" style="margin-top:12px">在歌词页点一句、再点一个词，查词卡片上点「☆ 收藏」，词就会存到这里。笔记里的词汇也可以点「＋ 全部加入生词本」。<br><br>存进来的词可以抽卡复习：记住的词隔几天再出现，没记住的会很快再见。</p>`}`;
+  document.getElementById('back').onclick = () => { state.view = 'list'; render(); window.scrollTo(0, 0); };
+  const start = ids => {
+    if (!ids.length) return;
+    const q = ids.slice().sort(() => Math.random() - 0.5);
+    state.review = { queue: q, i: 0, flipped: false, ok: 0, again: 0, retried: {} };
+    state.view = 'review'; render(); window.scrollTo(0, 0);
+  };
+  const rd = document.getElementById('rv-due'); if (rd) rd.onclick = () => start(wordbook.due().map(w => w.id));
+  const ra = document.getElementById('rv-all'); if (ra) ra.onclick = () => start(wordbook.live().map(w => w.id).sort(() => Math.random() - 0.5).slice(0, 20));
+  app.querySelectorAll('[data-say]').forEach(b => b.onclick = () => { const w = wordbook.get(b.dataset.say); if (w) speak(w.text || w.word, w.lang); });
+  app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+    const id = b.dataset.del;
+    if (state.wbConfirm !== id) { state.wbConfirm = id; render(); return; }
+    state.wbConfirm = null; wordbook.remove(id); render(); toast('已删除');
+  });
+}
+
+function renderReview() {
+  const r = state.review;
+  if (!r) { state.view = 'words'; return render(); }
+  const back = () => { state.review = null; state.view = 'words'; render(); window.scrollTo(0, 0); };
+  // skip words deleted on another phone mid-review
+  while (r.i < r.queue.length && !wordbook.get(r.queue[r.i])) r.i++;
+  if (r.i >= r.queue.length) {
+    app.innerHTML = `
+      <header class="bar"><button class="icon-btn" id="back">‹ 生词本</button><h1>抽卡复习</h1></header>
+      <div class="card">
+        <div class="c-word" style="font-size:1.6rem">这一轮完成了</div>
+        <div class="c-mean">记住了 ${r.ok} 张 · 还不熟 ${r.again} 张</div>
+        <p class="hint">记住的词会隔几天再出现；没记住的会排在下一轮前面。</p>
+      </div>
+      <div class="rv-actions"><button class="btn primary" id="done">回生词本</button></div>`;
+    document.getElementById('back').onclick = back;
+    document.getElementById('done').onclick = back;
+    return;
+  }
+  const w = wordbook.get(r.queue[r.i]);
+  const LANG_CODE_ = { ko: 'KO', ja: 'JA', en: 'EN' };
+  app.innerHTML = `
+    <header class="bar">
+      <button class="icon-btn" id="back">‹ 生词本</button>
+      <h1>抽卡复习</h1>
+      <span class="hint">${r.i + 1} / ${r.queue.length}</span>
+    </header>
+    <button class="card" id="card" aria-label="${r.flipped ? '卡片背面' : '点一下翻面'}">
+      <span class="lang">${LANG_CODE_[w.lang] || ''}</span>
+      <span class="c-word" lang="${esc(w.lang)}">${esc(w.text || w.word)}</span>
+      ${r.flipped ? `
+        ${w.reading ? `<span class="c-read">${esc(w.reading)}</span>` : ''}
+        ${w.text && w.text !== w.word ? `<span class="c-base">原形 ${esc(w.word)}</span>` : ''}
+        <span class="c-mean">${w.meaning ? esc(w.meaning) : '还没有释义'}</span>
+        ${w.song || w.line ? `<span class="c-src">${w.song ? `《${esc(w.song)}》` : ''}${w.line ? `<br><span lang="${esc(w.lang)}">${esc(w.line)}</span>` : ''}</span>` : ''}`
+      : '<span class="hint">先想想读音和意思，再点卡片翻面</span>'}
+    </button>
+    <div class="rv-actions">
+      ${SPEECH_LANG[w.lang] ? '<button class="btn" id="say">▶ 读</button>' : ''}
+      ${r.flipped ? '<button class="btn" id="again">还不熟</button><button class="btn primary" id="ok">记住了</button>' : '<button class="btn primary" id="flip">翻面</button>'}
+    </div>`;
+  document.getElementById('back').onclick = back;
+  const flip = () => { if (!r.flipped) { r.flipped = true; render(); } };
+  document.getElementById('card').onclick = flip;
+  const fb = document.getElementById('flip'); if (fb) fb.onclick = flip;
+  const sb = document.getElementById('say'); if (sb) sb.onclick = () => speak(w.text || w.word, w.lang);
+  const next = () => { r.i++; r.flipped = false; render(); };
+  const ok = document.getElementById('ok'); if (ok) ok.onclick = () => { wordbook.grade(w.id, true); r.ok++; next(); };
+  const ag = document.getElementById('again');
+  if (ag) ag.onclick = () => {
+    wordbook.grade(w.id, false); r.again++;
+    if (!r.retried[w.id]) { r.retried[w.id] = true; r.queue.push(w.id); } // see it once more at the end of this round
+    next();
+  };
 }
 
 function openEditor(song) {
