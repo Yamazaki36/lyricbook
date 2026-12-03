@@ -103,6 +103,13 @@ button { cursor: pointer; }
 .song-row .meta { min-width: 0; }
 .song-row .t { font-weight: 700; font-size: 1.02rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .song-row .a { color: var(--muted); font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.head-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.manage-row { padding-block: 10px; }
+.del-btn {
+  border: 1.5px solid var(--cue); background: transparent; color: var(--cue);
+  border-radius: 999px; padding: 6px 14px; font-size: .85rem; font-weight: 700; white-space: nowrap;
+}
+.del-btn.sure { background: var(--cue); color: var(--paper); }
 .lang {
   font-family: var(--f-roma); font-size: .72rem; font-weight: 500; letter-spacing: .06em;
   border: 1.5px solid currentColor; color: var(--cue); border-radius: 6px; padding: 2px 6px;
@@ -453,7 +460,7 @@ const state = {
   view: 'list', songs: [], current: null, loaded: false, store: 'none', loadNote: '',
   showR: true, showZ: true, scale: 1, active: -1,
   edit: null, romaTouched: false, confirmDelete: false,
-  syncing: false, syncNote: '', lastSync: 0, confirmDisconnect: false,
+  syncing: false, syncNote: '', lastSync: 0, confirmDisconnect: false, manage: false, confirmDel: null,
 };
 
 const LS_KEY = 'lyricbook.v1';
@@ -777,12 +784,21 @@ function renderList() {
     <header class="bar"><span class="brand">跟唱<b>本</b></span></header>
     <div class="lib-head">
       <p>${state.loaded ? (own.length ? own.length + ' 首歌' : '还没有歌，先看看示例') : '正在打开歌单…'}</p>
-      <button class="btn primary" id="add">＋ 粘贴一首歌</button>
+      <span class="head-actions">
+        ${own.length ? `<button class="btn" id="manage">${state.manage ? '完成' : '管理'}</button>` : ''}
+        ${state.manage ? '' : '<button class="btn primary" id="add">＋ 粘贴一首歌</button>'}
+      </span>
     </div>
     ${syncLine}
     ${state.loadNote ? `<div class="status warn">${esc(state.loadNote)}</div>` : ''}
+    ${state.manage && own.length ? '<p class="hint" style="margin:0 0 10px">点「删除」，再点一次「确认删除」就删掉了。</p>' : ''}
     <ul class="songs">
-      ${items.map(s => `
+      ${state.manage && own.length ? own.map(s => `
+        <li class="song-row manage-row">
+          <span class="lang">${LANG_CODE[s.lang] || 'KO'}</span>
+          <span class="meta"><div class="t">${esc(s.title || '未命名')}</div><div class="a">${esc(s.artist || '')}</div></span>
+          <button class="del-btn ${state.confirmDel === s.id ? 'sure' : ''}" data-id="${esc(s.id)}">${state.confirmDel === s.id ? '确认删除' : '删除'}</button>
+        </li>`).join('') : items.map(s => `
         <li><button class="song-row" data-id="${esc(s.id)}">
           <span class="lang">${LANG_CODE[s.lang] || 'KO'}</span>
           <span class="meta"><div class="t">${esc(s.title || '未命名')}</div><div class="a">${esc(s.artist || '')}</div></span>
@@ -814,7 +830,18 @@ function renderList() {
     try { localStorage.removeItem(LS_GH); } catch (e) {}
     render(); toast('已断开，这台手机不再同步');
   };
-  app.querySelectorAll('.song-row').forEach(b => b.onclick = () => {
+  const mg = document.getElementById('manage');
+  if (mg) mg.onclick = () => { state.manage = !state.manage; state.confirmDel = null; render(); };
+  app.querySelectorAll('.del-btn').forEach(b => b.onclick = async () => {
+    const id = b.dataset.id;
+    if (state.confirmDel !== id) { state.confirmDel = id; render(); return; }
+    const s = state.songs.find(x => x.id === id);
+    state.confirmDel = null;
+    try { await store.remove(id); } catch (e) { toast('删除没成功，稍后再试'); return; }
+    if (!state.songs.length) state.manage = false;
+    render(); toast('已删除《' + ((s && s.title) || '未命名') + '》');
+  });
+  app.querySelectorAll('button.song-row').forEach(b => b.onclick = () => {
     const id = b.dataset.id;
     state.current = id === 'example' ? EXAMPLE : state.songs.find(s => s.id === id);
     state.view = 'read'; state.active = -1; render(); window.scrollTo(0, 0);
