@@ -1,0 +1,865 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="跟唱本">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#eef0f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15161f" media="(prefers-color-scheme: dark)">
+<title>跟唱本</title>
+<style>
+html { color-scheme: light dark; }
+:root { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+body { margin: 0; }
+[hidden] { display: none !important; }
+/* Layout: one narrow phone column. Each lyric line is a three-tier stack (original / romanization / Chinese), like a karaoke cue card. */
+:root {
+  --paper: #eef0f7;      /* cool lilac-grey page */
+  --sheet: #fbfbfe;      /* raised surfaces: inputs, list rows */
+  --ink: #1d2033;        /* original lyrics */
+  --muted: #646a85;      /* translation, captions */
+  --rule: #d6d9e8;
+  --cue: #c2186b;        /* romanization + accent */
+  --cue-soft: #f7dcea;   /* active line wash */
+  --warn: #9a5b00;
+  --warn-soft: #fbecd2;
+
+  --f-display: ui-rounded, "SF Pro Rounded", "PingFang SC", system-ui, sans-serif;
+  --f-orig: "Apple SD Gothic Neo", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Malgun Gothic", "Noto Sans KR", "Noto Sans JP", "PingFang SC", system-ui, sans-serif;
+  --f-roma: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --f-zh: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+
+  --scale: 1;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #15161f; --sheet: #1e2030; --ink: #eceef8; --muted: #9da2bd; --rule: #2e3147;
+    --cue: #ff7fb4; --cue-soft: #3a1f30; --warn: #f0b860; --warn-soft: #3a2d17;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #15161f; --sheet: #1e2030; --ink: #eceef8; --muted: #9da2bd; --rule: #2e3147;
+  --cue: #ff7fb4; --cue-soft: #3a1f30; --warn: #f0b860; --warn-soft: #3a2d17;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--paper); color: var(--ink);
+  font-family: var(--f-zh); font-size: 16px; line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+}
+body::before {
+  content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px);
+  z-index: 10; background: var(--paper);
+}
+.wrap {
+  max-width: 640px; margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 48px;
+}
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--cue); outline-offset: 2px; }
+
+/* top bar */
+.bar {
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5;
+  background: var(--paper);
+  display: flex; align-items: center; gap: 8px;
+  padding-block: 12px; min-height: 60px;
+  border-bottom: 1px solid var(--rule);
+}
+.bar h1 { margin: 0; flex: 1; min-width: 0; font-size: 1.05rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.brand { font-family: var(--f-display); font-weight: 800; font-size: 1.6rem; letter-spacing: .01em; color: var(--ink); }
+.brand b { color: var(--cue); font-weight: 800; }
+.icon-btn {
+  border: 0; background: transparent; border-radius: 10px;
+  min-width: 40px; height: 40px; padding: 0 10px; display: inline-grid; place-items: center;
+  color: var(--ink);
+}
+.icon-btn:hover { background: var(--sheet); }
+.btn {
+  border: 1px solid var(--rule); background: var(--sheet); border-radius: 999px;
+  padding: 8px 16px; font-size: .92rem; font-weight: 600;
+}
+.btn.primary { background: var(--cue); border-color: var(--cue); color: var(--paper); }
+.btn.danger { color: var(--cue); }
+.btn:disabled { opacity: .5; cursor: default; }
+
+/* library */
+.lib-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 20px 8px; }
+.lib-head p { margin: 0; color: var(--muted); font-size: .9rem; }
+.songs { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.song-row {
+  display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: center;
+  width: 100%; text-align: left; border: 1px solid var(--rule); background: var(--sheet);
+  border-radius: 14px; padding: 14px 16px;
+}
+.song-row .meta { min-width: 0; }
+.song-row .t { font-weight: 700; font-size: 1.02rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.song-row .a { color: var(--muted); font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lang {
+  font-family: var(--f-roma); font-size: .72rem; font-weight: 500; letter-spacing: .06em;
+  border: 1.5px solid currentColor; color: var(--cue); border-radius: 6px; padding: 2px 6px;
+}
+.tag { font-size: .75rem; color: var(--warn); background: var(--warn-soft); border-radius: 6px; padding: 2px 8px; }
+.note { color: var(--muted); font-size: .85rem; margin: 0; }
+.status { color: var(--muted); font-size: .85rem; padding-block: 8px; min-height: 1.5em; }
+.status.warn { color: var(--warn); }
+.backup { margin-top: 28px; border-top: 1px solid var(--rule); padding-top: 16px; display: grid; gap: 10px; }
+.backup summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
+.backup .row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* reader */
+.tools { display: flex; flex-wrap: wrap; gap: 8px; padding-block: 12px; align-items: center; }
+.chip {
+  border: 1.5px solid var(--rule); background: transparent; border-radius: 999px;
+  padding: 5px 12px; font-size: .85rem; font-weight: 600; color: var(--muted);
+}
+.chip[aria-pressed="true"] { border-color: var(--cue); color: var(--cue); }
+.tools .spacer { flex: 1; }
+.song-title { font-family: var(--f-display); font-weight: 800; font-size: 2rem; line-height: 1.15; margin: 16px 0 2px; text-wrap: balance; overflow-wrap: anywhere; }
+.song-artist { color: var(--muted); margin: 0 0 8px; }
+.lyrics { display: grid; gap: 4px; }
+.stanza-gap { height: 18px; }
+.line {
+  display: grid; gap: 2px; padding: 8px 10px; margin-inline: -10px; border-radius: 10px;
+  cursor: pointer; text-align: left; border: 0; background: transparent; width: calc(100% + 20px);
+}
+.line:hover { background: var(--sheet); }
+.line.on { background: var(--cue-soft); }
+.o { font-family: var(--f-orig); font-weight: 700; font-size: calc(1.22rem * var(--scale)); line-height: 1.4; overflow-wrap: anywhere; }
+.r { font-family: var(--f-roma); font-size: calc(.86rem * var(--scale)); color: var(--cue); letter-spacing: .01em; overflow-wrap: anywhere; }
+.r .kanji { background: var(--warn-soft); color: var(--warn); border-radius: 4px; padding: 0 2px; font-family: var(--f-orig); }
+.z { font-size: calc(.95rem * var(--scale)); color: var(--muted); overflow-wrap: anywhere; }
+.hide-r .r, .hide-z .z { display: none; }
+.empty-lyrics { color: var(--muted); padding: 24px 0; }
+
+/* editor */
+.form { display: grid; gap: 18px; padding-block: 16px; }
+.field { display: grid; gap: 6px; min-width: 0; }
+.field label, .field .lbl { font-size: .85rem; font-weight: 600; color: var(--muted); }
+.field input, .field textarea {
+  width: 100%; border: 1px solid var(--rule); background: var(--sheet); border-radius: 12px;
+  padding: 10px 12px; font-size: 16px;
+}
+.field textarea { min-height: 180px; resize: vertical; line-height: 1.6; }
+#f-orig { font-family: var(--f-orig); }
+#f-roma { font-family: var(--f-roma); font-size: 15px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 420px) { .two { grid-template-columns: 1fr; } }
+.seg { display: flex; border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; background: var(--sheet); }
+.seg button { flex: 1; border: 0; background: transparent; padding: 9px 0; font-weight: 600; color: var(--muted); }
+.seg button[aria-pressed="true"] { background: var(--cue); color: var(--paper); }
+.field-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.linkish { border: 0; background: none; color: var(--cue); font-weight: 600; font-size: .85rem; padding: 0; }
+.hint { font-size: .8rem; color: var(--muted); margin: 0; }
+.hint.warn { color: var(--warn); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
+.actions .right { display: flex; gap: 10px; }
+
+.toast {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  background: var(--ink); color: var(--paper); border-radius: 999px; padding: 8px 18px; font-size: .9rem;
+  z-index: 20;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .line { transition: background .15s; }
+}
+</style>
+
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script>
+/* ---------------- romanization ---------------- */
+const CHO = ['g','kk','n','d','tt','r','m','b','pp','s','ss','','j','jj','ch','k','t','p','h'];
+const JUNG = ['a','ae','ya','yae','eo','e','yeo','ye','o','wa','wae','oe','yo','u','wo','we','wi','yu','eu','ui','i'];
+// final consonant -> [what stays as final, initial index it becomes] when the next syllable starts with ㅇ
+const LIAISON = {1:[0,0],2:[0,1],3:[1,10],4:[0,2],5:[4,12],6:[0,2],7:[0,3],8:[0,5],9:[8,0],10:[8,6],11:[8,7],12:[8,10],13:[8,16],14:[8,17],15:[0,5],16:[0,6],17:[0,7],18:[17,10],19:[0,9],20:[0,10],22:[0,12],23:[0,14],24:[0,15],25:[0,16],26:[0,17],27:[0,11]};
+const CODA = ['','k','k','k','n','n','n','t','l','k','m','l','l','l','p','l','m','p','p','t','t','ng','t','t','k','t','p','t'];
+
+function romanizeKoWord(word) {
+  const s = [...word].map(ch => { const c = ch.charCodeAt(0) - 0xAC00; return { cho: Math.floor(c / 588), jung: Math.floor((c % 588) / 28), jong: c % 28 }; });
+  // 1) liaison and aspiration change which consonant sits where
+  for (let i = 0; i < s.length - 1; i++) {
+    const a = s[i], b = s[i + 1];
+    if (!a.jong) continue;
+    if (b.cho === 11 && a.jong !== 21) { const [stay, move] = LIAISON[a.jong]; a.jong = stay; b.cho = move; continue; }
+    if ([27, 6, 15].includes(a.jong) && [0, 3, 12].includes(b.cho)) {
+      b.cho = { 0: 15, 3: 16, 12: 14 }[b.cho]; a.jong = { 27: 0, 6: 4, 15: 8 }[a.jong]; continue;
+    }
+    if (b.cho === 18) {
+      const c = CODA[a.jong];
+      if (c === 'k' || c === 't' || c === 'p') { b.cho = { k: 15, t: 16, p: 17 }[c]; a.jong = { 9: 8, 11: 8 }[a.jong] || 0; }
+    }
+  }
+  // 2) sound changes at the boundary
+  const coda = s.map(x => CODA[x.jong]);
+  const onset = s.map(x => CHO[x.cho]);
+  for (let i = 0; i < s.length - 1; i++) {
+    const c = coda[i], n = s[i + 1].cho;
+    if (!c) continue;
+    if (n === 2 || n === 6) {
+      if (c === 'k') coda[i] = 'ng'; else if (c === 't') coda[i] = 'n'; else if (c === 'p') coda[i] = 'm';
+      else if (c === 'l' && n === 2) onset[i + 1] = 'l';
+    } else if (n === 5) {
+      if (c === 'l' || c === 'n') { coda[i] = 'l'; onset[i + 1] = 'l'; }
+      else { onset[i + 1] = 'n'; if (c === 'k') coda[i] = 'ng'; else if (c === 'p') coda[i] = 'm'; else if (c === 't') coda[i] = 'n'; }
+    }
+  }
+  return s.map((x, i) => onset[i] + JUNG[x.jung] + coda[i]).join('');
+}
+function romanizeKo(line) { return line.replace(/[가-힣]+/g, romanizeKoWord); }
+
+const KANA = {};
+('あa いi うu えe おo かka きki くku けke こko がga ぎgi ぐgu げge ごgo さsa しshi すsu せse そso ざza じji ずzu ぜze ぞzo ' +
+ 'たta ちchi つtsu てte とto だda ぢji づzu でde どdo なna にni ぬnu ねne のno はha ひhi ふfu へhe ほho ばba びbi ぶbu べbe ぼbo ' +
+ 'ぱpa ぴpi ぷpu ぺpe ぽpo まma みmi むmu めme もmo やya ゆyu よyo らra りri るru れre ろro わwa ゐwi ゑwe をwo んn ゔvu ' +
+ 'ぁa ぃi ぅu ぇe ぉo ゃya ゅyu ょyo ゎwa').split(' ').forEach(p => { KANA[p[0]] = p.slice(1); });
+const JPUNCT = { '、': ', ', '。': '. ', '「': '"', '」': '"', '『': '"', '』': '"', '！': '!', '？': '?', '　': ' ', '・': ' ', '…': '...', '～': '~', '（': '(', '）': ')' };
+
+function romanizeJa(line) {
+  const str = [...line].map(ch => { const c = ch.charCodeAt(0); return (c >= 0x30A1 && c <= 0x30F6) ? String.fromCharCode(c - 0x60) : ch; }).join('');
+  let out = '', sokuon = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === 'っ') { sokuon = true; continue; }
+    if (ch === 'ー') { const last = out.slice(-1); if ('aeiou'.includes(last) && last) out += last; continue; }
+    if (KANA[ch] !== undefined) {
+      let r = KANA[ch];
+      const nx = str[i + 1];
+      if (nx && 'ゃゅょ'.includes(nx) && r.length > 1 && r.endsWith('i')) {
+        const st = r.slice(0, -1); const v = KANA[nx].slice(1);
+        r = (['sh', 'ch', 'j'].includes(st) ? st : st + 'y') + v; i++;
+      } else if (nx && 'ぁぃぅぇぉ'.includes(nx)) {
+        const st = r === 'u' ? 'w' : r.replace(/[aeiou]$/, '');
+        if (st) { r = st + KANA[nx]; i++; }
+      }
+      if (sokuon) { r = (r.startsWith('ch') ? 't' : r[0]) + r; sokuon = false; }
+      out += r;
+    } else {
+      sokuon = false;
+      out += JPUNCT[ch] !== undefined ? JPUNCT[ch] : ch;
+    }
+  }
+  return out.replace(/ {2,}/g, ' ').trim();
+}
+
+// Japanese with kanji: load the kuromoji dictionary (published next to this page) on first need,
+// read each word's kana reading, then romanize word by word.
+let tokenizerP = null;
+function loadTokenizer() {
+  if (tokenizerP) return tokenizerP;
+  tokenizerP = new Promise((resolve, reject) => {
+    // the dictionary files are published as dict/<name>.wasm (a binary type the host serves);
+    // kuromoji asks for dict/<name>.dat.gz, so point those requests at the published names
+    if (!XMLHttpRequest.prototype._lbPatched) {
+      const open = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+        if (typeof url === 'string' && /(^|\/)dict\/[a-z_]+\.dat\.gz$/.test(url)) url = url.replace(/\.dat\.gz$/, '.wasm');
+        return open.call(this, method, url, ...rest);
+      };
+      XMLHttpRequest.prototype._lbPatched = true;
+    }
+    const build = () => window.kuromoji.builder({ dicPath: 'dict/' }).build((err, tok) => err ? reject(err) : resolve(tok));
+    if (window.kuromoji) return build();
+    const s = document.createElement('script');
+    s.src = 'kuromoji.js';
+    s.onload = build; s.onerror = () => reject(new Error('script'));
+    document.head.appendChild(s);
+  }).catch(e => { tokenizerP = null; throw e; });
+  return tokenizerP;
+}
+const PARTICLE = { 'は': 'wa', 'へ': 'e', 'を': 'wo' };
+function romanizeJaLine(tok, line) {
+  // each word is a list of segments: kana strings (romanized together, so っ carries over) or ready romaji {r}
+  const words = [];
+  for (const t of tok.tokenize(line)) {
+    const surf = t.surface_form;
+    if (/^\s+$/.test(surf)) continue;
+    let seg;
+    if (t.pos === '助詞' && PARTICLE[surf]) seg = { r: PARTICLE[surf] };
+    else if (t.pos === '記号' || !/[぀-ヿ一-鿿々]/.test(surf)) seg = { r: romanizeJa(surf) };
+    else seg = t.reading && t.reading !== '*' ? t.reading : surf;
+    const prev = words[words.length - 1];
+    const lastSeg = prev && prev[prev.length - 1];
+    const attach = prev && (
+      t.pos === '助動詞' || t.pos === '記号' ||
+      (t.pos === '助詞' && t.pos_detail_1 === '接続助詞') ||
+      t.pos_detail_1 === '非自立' || t.pos_detail_1 === '接尾' ||
+      (typeof lastSeg === 'string' && /[ッっ]$/.test(lastSeg)));
+    if (attach) prev.push(seg); else words.push([seg]);
+  }
+  const wordToRoma = w => {
+    let out = '', kana = '';
+    for (const s of w) { if (typeof s === 'string') kana += s; else { out += romanizeJa(kana) + s.r; kana = ''; } }
+    return out + romanizeJa(kana);
+  };
+  return words.map(wordToRoma).join(' ').replace(/\s+([,.!?])/g, '$1').replace(/ {2,}/g, ' ').trim();
+}
+async function romanizeAsync(text, lang) {
+  if (lang !== 'ja') return romanize(text, lang);
+  const tok = await loadTokenizer();
+  return text.split('\n').map(l => l.trim() ? romanizeJaLine(tok, l) : '').join('\n');
+}
+
+function detectLang(text) {
+  if (/[가-힣]/.test(text)) return 'ko';
+  if (/[぀-ヿ]/.test(text)) return 'ja';
+  return 'en';
+}
+function romanize(text, lang) {
+  if (lang === 'en') return '';
+  const fn = lang === 'ko' ? romanizeKo : romanizeJa;
+  return text.split('\n').map(l => l.trim() ? fn(l) : '').join('\n');
+}
+const hasKanji = s => /[一-鿿々]/.test(s);
+
+// strip timestamps / tags pasted from music apps (LRC format)
+function cleanPaste(text) {
+  return text.replace(/\r/g, '')
+    .split('\n')
+    .filter(l => !/^\s*\[[a-zA-Z]+:[^\]]*\]\s*$/.test(l))
+    .map(l => l.replace(/^\s*(\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\])+\s*/, '').replace(/\s+$/, ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/* ---------------- one-paste parsing ---------------- */
+// Takes a whole pasted chunk (chatty intro, side-by-side or line-by-line bilingual lyrics, trailing notes)
+// and pulls out title, artist, original lines, romanization (if present) and Chinese lines.
+const cnt = (s, re) => (s.match(re) || []).length;
+const RE_HANGUL = /[가-힣]/g, RE_KANA = /[぀-ヿ]/g, RE_HAN = /[一-鿿]/g, RE_LATIN = /[A-Za-z]/g;
+const META = /^[^\p{L}]*(歌手|演唱|原唱|作词|作曲|编曲|作詞|編曲|歌名|曲名|专辑|專輯|发行|Lyrics|Lyricist|Composer|Artist|Singer|Album)\s*[:：/]/iu;
+
+function classify(part, lang) {
+  const s = part.replace(/\s+/g, '');
+  if (!s) return 'empty';
+  const hg = cnt(s, RE_HANGUL), kn = cnt(s, RE_KANA), hn = cnt(s, RE_HAN), lt = cnt(s, RE_LATIN);
+  if (lang === 'ko' && hg > 0 && hn <= 2) return 'orig';
+  if (lang === 'ja' && kn > 0 && kn / (kn + hn + lt) >= 0.3) return 'orig';
+  if (hn > 0 && hg === 0 && kn === 0) return 'zh';
+  if (lt >= 2 && hn === 0 && hg === 0 && kn === 0) return lang === 'en' ? 'orig' : 'latin';
+  return 'other';
+}
+
+function parseBlob(raw) {
+  const text = cleanPaste(raw);
+  const lang = detectLang(text);
+  let title = '', artist = '';
+  const O = [], R = [], Z = [];
+  let pend = null; // {o, r}
+  const flush = () => { if (pend) { O.push(pend.o); R.push(pend.r || ''); Z.push(''); pend = null; } };
+  const gap = () => { flush(); if (O.length && O[O.length - 1] !== '') { O.push(''); R.push(''); Z.push(''); } };
+
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) { if (pend) continue; gap(); continue; }
+    if (!title) { const bm = line.match(/《([^》]{1,40})》/); if (bm && classify(line, lang) !== 'orig') title = bm[1]; }
+    const am = line.match(/(?:歌手|演唱|原唱|Artist|Singer)\s*[:：]\s*(.+)$/i);
+    if (am) { if (!artist) artist = am[1].replace(/[*_]/g, '').trim(); continue; }
+    if (META.test(line)) continue;
+    if (/^[\u{1F300}-\u{1FAFF}♩-♯]/u.test(line) && !title) {
+      const t = line.replace(/[^\p{L}\p{N}\s()（）'’&.,!?-]/gu, '').trim();
+      if (t && classify(t, lang) !== 'orig') { title = t; continue; }
+    }
+
+    const parts = line.split(/\t+| {2,}|　{2,}/).map(p => p.trim()).filter(Boolean);
+    const kinds = parts.map(p => classify(p, lang));
+    const oi = kinds.indexOf('orig');
+    if (parts.length > 1 && oi === 0) {
+      // side-by-side: original, maybe romanization, then Chinese
+      flush();
+      const rest = parts.slice(1), rk = kinds.slice(1);
+      const r = rest.filter((p, i) => rk[i] === 'latin').join(' ');
+      const z = rest.filter((p, i) => rk[i] === 'zh' || rk[i] === 'other').join(' ');
+      O.push(parts[0]); R.push(r); Z.push(z);
+      continue;
+    }
+    const k = classify(line, lang);
+    if (k === 'orig') { flush(); pend = { o: line, r: '' }; continue; }
+    if (k === 'latin' && pend && !pend.r) { pend.r = line; continue; }
+    if (k === 'zh' && pend) { O.push(pend.o); R.push(pend.r || ''); Z.push(line); pend = null; continue; }
+    // anything else (intro text, headers, notes) is dropped
+  }
+  flush();
+  while (O.length && O[O.length - 1] === '') { O.pop(); R.pop(); Z.pop(); }
+  let count = O.filter(Boolean).length;
+  // many sources put a blank line after every line; those aren't real verse breaks
+  if (O.length - count >= count * 0.6) {
+    for (let i = O.length - 1; i >= 0; i--) if (!O[i]) { O.splice(i, 1); R.splice(i, 1); Z.splice(i, 1); }
+  }
+  const gen = romanize(O.join('\n'), lang).split('\n');
+  const roma = lang === 'en' ? '' : O.map((o, i) => (o ? (R[i] || gen[i] || '') : '')).join('\n');
+  return { lang, title, artist, orig: O.join('\n'), roma, romaProvided: R.some(Boolean), zh: Z.join('\n'), count, zhCount: Z.filter(Boolean).length };
+}
+
+/* ---------------- data ---------------- */
+const LANG_LABEL = { ko: '韩', ja: '日', en: '英' };
+const LANG_CODE = { ko: 'KO', ja: 'JA', en: 'EN' };
+const EXAMPLE = {
+  id: 'example', example: true, lang: 'ko',
+  title: '示例：雨天的路', artist: '歌词本自带示例',
+  orig: '오늘도 같은 길을 걸어\n네 생각에 웃음이 나\n\n창밖에 비가 내리면\n우리 노래를 불러 줘',
+  roma: '',
+  zh: '今天也走在同一条路上\n想到你就忍不住笑\n\n窗外下起雨的时候\n为我唱我们的歌',
+};
+EXAMPLE.roma = romanize(EXAMPLE.orig, 'ko');
+
+const state = {
+  view: 'list', songs: [], current: null, loaded: false, store: 'none', loadNote: '',
+  showR: true, showZ: true, scale: 1, active: -1,
+  edit: null, romaTouched: false, confirmDelete: false,
+};
+
+const LS_KEY = 'lyricbook.v1';
+const LS_PREF = 'lyricbook.prefs';
+function lsGet(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
+function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+
+const prefs = lsGet(LS_PREF);
+if (prefs) { state.showR = prefs.showR !== false; state.showZ = prefs.showZ !== false; state.scale = prefs.scale || 1; }
+function savePrefs() { lsSet(LS_PREF, { showR: state.showR, showZ: state.showZ, scale: state.scale }); }
+
+let coll = null; // db collection for this viewer
+
+const store = {
+  async save(song) {
+    const body = { title: song.title, artist: song.artist, lang: song.lang, orig: song.orig, roma: song.roma, zh: song.zh, updated: Date.now() };
+    if (coll) { await coll.doc(song.id).set(body); return; }
+    const i = state.songs.findIndex(s => s.id === song.id);
+    const full = Object.assign({ id: song.id }, body);
+    if (i >= 0) state.songs[i] = full; else state.songs.push(full);
+    sortSongs();
+    if (!lsSet(LS_KEY, state.songs)) throw { code: 'local' };
+  },
+  async remove(id) {
+    if (coll) { await coll.doc(id).delete(); return; }
+    state.songs = state.songs.filter(s => s.id !== id);
+    lsSet(LS_KEY, state.songs);
+  },
+};
+function sortSongs() { state.songs.sort((a, b) => (b.updated || 0) - (a.updated || 0)); }
+function newId() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+
+async function connect() {
+  let db = null, user = null;
+  try { [db, user] = await Promise.all([window.claude?.use?.('db') ?? null, window.claude?.use?.('user') ?? null]); } catch (e) {}
+  let uid = null;
+  if (db && user) { try { uid = await user.id(); } catch (e) {} }
+  if (db && uid) {
+    coll = db.collection('data/users/' + uid);
+    state.store = 'cloud';
+    const timer = setTimeout(() => { if (!state.loaded) { state.loadNote = '歌单还没连上，网络恢复后会自动出现。'; render(); } }, 10000);
+    coll.onSnapshot(snap => {
+      if (!snap.metadata.fromCache) { clearTimeout(timer); state.loadNote = ''; }
+      state.songs = snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
+      sortSongs();
+      state.loaded = true;
+      if (state.current && !state.current.example) {
+        const fresh = state.songs.find(s => s.id === state.current.id);
+        if (fresh) state.current = fresh; else if (state.view === 'read') { state.view = 'list'; state.current = null; }
+      }
+      if (state.view !== 'edit') render();
+    }, err => {
+      clearTimeout(timer); state.loaded = true;
+      state.loadNote = err.code === 'revoked' ? '这个页面暂时读不到歌单。' : '歌单读取出错，刷新页面再试一次。';
+      render();
+    });
+  } else {
+    state.store = 'local';
+    state.songs = lsGet(LS_KEY) || [];
+    sortSongs();
+    state.loaded = true;
+    render();
+  }
+}
+
+/* ---------------- rendering ---------------- */
+const app = document.getElementById('app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, 1800);
+}
+
+function renderPaste() {
+  app.innerHTML = `
+    <header class="bar">
+      <button class="icon-btn" id="cancel">取消</button>
+      <h1>粘贴一首歌</h1>
+    </header>
+    <div class="form">
+      <div class="field">
+        <label for="blob">把歌词整段贴进来</label>
+        <textarea id="blob" style="min-height:46vh;min-height:46svh" placeholder="从网上、音乐 App 或聊天记录里复制的都行。&#10;原文和中文并排的、一行原文一行中文的都能认，开头结尾的介绍文字会自动扔掉。"></textarea>
+        <p class="hint">支持韩语、日语、英语歌。贴进去会自动整理。</p>
+      </div>
+      <div class="actions"><span></span><button class="btn primary" id="go">整理</button></div>
+    </div>`;
+  const box = document.getElementById('blob');
+  let busy = false;
+  const go = async () => {
+    if (busy) return;
+    if (!box.value.trim()) { toast('先把歌词贴进来'); box.focus(); return; }
+    const p = parseBlob(box.value);
+    if (!p.count) { toast('没找到韩语、日语或英语的歌词句子，检查一下贴的内容'); return; }
+    if (p.lang === 'ja' && !p.romaProvided) {
+      const btn = document.getElementById('go');
+      busy = true; btn.disabled = true; btn.textContent = '正在查日语词典…';
+      try { p.roma = await romanizeAsync(p.orig, 'ja'); }
+      catch (err) { toast('日语词典没加载上，汉字读音先空着，网络好了在歌词页点「补全汉字读音」'); }
+      busy = false;
+      if (state.view !== 'paste') return;
+    }
+    state.current = { id: newId(), draft: true, title: p.title, artist: p.artist, lang: p.lang, orig: p.orig, roma: p.roma, zh: p.zh, count: p.count, zhCount: p.zhCount };
+    state.view = 'read'; state.active = -1; render(); window.scrollTo(0, 0);
+  };
+  box.addEventListener('paste', () => setTimeout(go, 0));
+  document.getElementById('go').onclick = go;
+  document.getElementById('cancel').onclick = () => { state.view = 'list'; render(); };
+  box.focus();
+}
+
+async function saveDraft() {
+  const d = state.current;
+  if (!d.title) d.title = d.orig.split('\n').find(Boolean).slice(0, 20);
+  const btn = document.getElementById('save-draft'); if (btn) { btn.disabled = true; btn.textContent = '保存中'; }
+  try {
+    await store.save(d);
+    state.current = state.songs.find(s => s.id === d.id) || Object.assign({}, d, { draft: false });
+    render(); toast('已保存');
+  } catch (err) { if (btn) { btn.disabled = false; btn.textContent = '保存'; } toast(saveErr(err)); }
+}
+
+function render() {
+  if (state.view === 'paste') return renderPaste();
+  if (state.view === 'read') return renderReader();
+  if (state.view === 'edit') return renderEditor();
+  renderList();
+}
+
+function renderList() {
+  const own = state.songs;
+  const showExample = state.loaded && own.length === 0;
+  const items = showExample ? [EXAMPLE] : own;
+  const storeNote = state.store === 'cloud'
+    ? '歌词存在你的账号里，只有你能看到，换手机打开这个链接也在。'
+    : state.store === 'local' ? '歌词只存在这台手机的这个浏览器里，清缓存或换手机会丢。隔段时间点下面的「复制全部歌词备份」，存到备忘录里。' : '';
+  app.innerHTML = `
+    <header class="bar"><span class="brand">跟唱<b>本</b></span></header>
+    <div class="lib-head">
+      <p>${state.loaded ? (own.length ? own.length + ' 首歌' : '还没有歌，先看看示例') : '正在打开歌单…'}</p>
+      <button class="btn primary" id="add">＋ 粘贴一首歌</button>
+    </div>
+    ${state.loadNote ? `<div class="status warn">${esc(state.loadNote)}</div>` : ''}
+    <ul class="songs">
+      ${items.map(s => `
+        <li><button class="song-row" data-id="${esc(s.id)}">
+          <span class="lang">${LANG_CODE[s.lang] || 'KO'}</span>
+          <span class="meta"><div class="t">${esc(s.title || '未命名')}</div><div class="a">${esc(s.artist || '')}</div></span>
+          ${s.example ? '<span class="tag">示例</span>' : '<span aria-hidden="true" style="color:var(--muted)">›</span>'}
+        </button></li>`).join('')}
+    </ul>
+    ${showExample ? '<p class="note" style="margin-top:12px">点「粘贴一首歌」，把找到的歌词整段贴进去，带着介绍文字也没关系。原文、中文会自动挑出来，罗马音自动生成。你存了第一首之后，示例就不显示了。</p>' : ''}
+    <details class="backup">
+      <summary>备份与恢复</summary>
+      <p class="note">${esc(storeNote)}</p>
+      <div class="row">
+        <button class="btn" id="copy-backup" ${own.length ? '' : 'disabled'}>复制全部歌词备份</button>
+      </div>
+      <div class="field">
+        <label for="restore">从备份恢复：把之前复制的备份文字贴到这里</label>
+        <textarea id="restore" style="min-height:90px"></textarea>
+      </div>
+      <div class="row"><button class="btn" id="do-restore">恢复</button></div>
+    </details>`;
+  app.querySelectorAll('.song-row').forEach(b => b.onclick = () => {
+    const id = b.dataset.id;
+    state.current = id === 'example' ? EXAMPLE : state.songs.find(s => s.id === id);
+    state.view = 'read'; state.active = -1; render(); window.scrollTo(0, 0);
+  });
+  document.getElementById('add').onclick = () => { state.view = 'paste'; render(); window.scrollTo(0, 0); };
+  document.getElementById('copy-backup').onclick = () => {
+    const text = JSON.stringify({ lyricbook: 1, songs: state.songs.map(({ id, title, artist, lang, orig, roma, zh, updated }) => ({ id, title, artist, lang, orig, roma, zh, updated })) });
+    copyText(text, document.getElementById('restore'));
+  };
+  document.getElementById('do-restore').onclick = async () => {
+    const box = document.getElementById('restore');
+    let data;
+    try { data = JSON.parse(box.value.trim()); } catch (e) { toast('这段文字不是备份格式，检查一下有没有复制完整'); return; }
+    const list = Array.isArray(data?.songs) ? data.songs : null;
+    if (!list || !list.length) { toast('备份里没有歌'); return; }
+    let n = 0;
+    for (const s of list) {
+      if (!s || typeof s.orig !== 'string') continue;
+      try {
+        await store.save({ id: typeof s.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s.id) ? s.id : newId(), title: String(s.title || ''), artist: String(s.artist || ''), lang: ['ko','ja','en'].includes(s.lang) ? s.lang : detectLang(s.orig), orig: s.orig, roma: String(s.roma || ''), zh: String(s.zh || '') });
+        n++;
+      } catch (e) { toast(saveErr(e)); return; }
+    }
+    box.value = ''; toast('恢复了 ' + n + ' 首'); render();
+  };
+}
+
+function copyText(text, fallbackEl) {
+  const fallback = () => { fallbackEl.value = text; fallbackEl.focus(); fallbackEl.select(); toast('复制没成功，已选中下面的文字，手动复制一下'); };
+  try {
+    navigator.clipboard.writeText(text).then(() => toast('已复制，存到备忘录里就行'), fallback);
+  } catch (e) { fallback(); }
+}
+
+function buildLines(song) {
+  // same line layout as the original -> pair by position (blank lines allowed);
+  // otherwise pair the k-th lyric line with the k-th non-empty romanization / translation line
+  const O = (song.orig || '').split('\n'), Rr = (song.roma || '').split('\n'), Zr = (song.zh || '').split('\n');
+  const nonEmpty = a => a.map(l => l.trim()).filter(Boolean);
+  const r = nonEmpty(Rr), z = nonEmpty(Zr);
+  const sameR = Rr.length === O.length, sameZ = Zr.length === O.length;
+  const out = []; let k = 0;
+  O.forEach((l, idx) => {
+    if (!l.trim()) { if (out.length && out[out.length - 1] !== null) out.push(null); return; }
+    out.push({ o: l.trim(), r: (sameR ? Rr[idx] : r[k]) || '', z: ((sameZ ? Zr[idx] : z[k]) || '').trim(), i: k }); k++;
+  });
+  return out;
+}
+
+function renderRoma(r) {
+  return esc(r).replace(/[一-鿿々]+/g, m => `<span class="kanji" title="汉字读音待补">${m}</span>`);
+}
+
+function renderReader() {
+  const s = state.current;
+  if (!s) { state.view = 'list'; return render(); }
+  const lines = buildLines(s);
+  const isEn = s.lang === 'en';
+  document.documentElement.style.setProperty('--scale', state.scale);
+  app.innerHTML = `
+    <header class="bar">
+      <button class="icon-btn" id="back" aria-label="返回歌单">‹ 歌单</button>
+      <h1>${esc(s.title || '未命名')}</h1>
+      ${s.draft ? '<button class="btn primary" id="save-draft">保存</button>' : s.example ? '' : '<button class="icon-btn" id="edit">编辑</button>'}
+    </header>
+    ${s.draft ? `<div class="status ${s.zhCount && s.zhCount < s.count ? 'warn' : ''}" style="display:grid;gap:6px">
+      <span>整理好了：${s.count} 句${isEn ? '' : '，罗马音已生成'}${s.zhCount ? (s.zhCount < s.count ? `，其中 ${s.count - s.zhCount} 句没找到中文` : '，中文都对上了') : '，没找到中文翻译'}。看一眼没问题就点右上角「保存」。</span>
+      <span><button class="linkish" id="fix-draft">歌名或某句不对？手动改</button></span>
+    </div>` : ''}
+    ${s.lang === 'ja' && !s.example && hasKanji(s.roma || '') ? `<div class="status warn" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <span>罗马音里还有汉字没标读音。</span>
+      <button class="btn" id="fill-kanji">补全汉字读音</button>
+      <span class="hint">第一次要下载约 17MB 的日语词典，之后就快了。整首罗马音会重新生成。</span>
+    </div>` : ''}
+    <div class="tools">
+      ${isEn ? '' : `<button class="chip" id="t-r" aria-pressed="${state.showR}">罗马音</button>`}
+      <button class="chip" id="t-z" aria-pressed="${state.showZ}">中文</button>
+      <span class="spacer"></span>
+      <button class="chip" id="sz-" aria-label="字小一点">A−</button>
+      <button class="chip" id="sz+" aria-label="字大一点">A＋</button>
+    </div>
+    <h2 class="song-title">${esc(s.title || '未命名')}</h2>
+    <p class="song-artist">${esc(s.artist || '')}${s.example ? ' · 示例歌词是自带的，不能编辑' : ''}</p>
+    <div class="lyrics ${state.showR ? '' : 'hide-r'} ${state.showZ ? '' : 'hide-z'}">
+      ${lines.length ? lines.map(l => l === null ? '<div class="stanza-gap"></div>' : `
+        <button class="line ${l.i === state.active ? 'on' : ''}" data-i="${l.i}">
+          <span class="o" lang="${s.lang}">${esc(l.o)}</span>
+          ${!isEn && l.r ? `<span class="r">${renderRoma(l.r)}</span>` : ''}
+          ${l.z ? `<span class="z">${esc(l.z)}</span>` : ''}
+        </button>`).join('') : '<p class="empty-lyrics">这首还没有歌词，点右上角「编辑」贴进去。</p>'}
+    </div>
+    <p class="note" style="margin-top:20px">点一句歌词可以高亮，跟唱时不容易看串行。</p>`;
+  document.getElementById('back').onclick = () => { state.view = 'list'; render(); window.scrollTo(0, 0); };
+  const e = document.getElementById('edit'); if (e) e.onclick = () => openEditor(s);
+  const sd = document.getElementById('save-draft'); if (sd) sd.onclick = saveDraft;
+  const fd = document.getElementById('fix-draft'); if (fd) fd.onclick = () => openEditor(s);
+  const fk = document.getElementById('fill-kanji');
+  if (fk) fk.onclick = async () => {
+    fk.disabled = true; fk.textContent = '正在查词典…';
+    let roma;
+    try { roma = await romanizeAsync(s.orig, 'ja'); }
+    catch (err) { fk.disabled = false; fk.textContent = '补全汉字读音'; toast('日语词典没加载上，检查网络后再点一次'); return; }
+    const updated = Object.assign({}, s, { roma });
+    if (s.draft) { state.current = updated; render(); toast('读音补好了，记得点保存'); return; }
+    try { await store.save(updated); state.current = state.songs.find(x => x.id === s.id) || updated; render(); toast('读音补好了'); }
+    catch (err) { fk.disabled = false; fk.textContent = '补全汉字读音'; toast(saveErr(err)); }
+  };
+  const tr = document.getElementById('t-r');
+  if (tr) tr.onclick = () => { state.showR = !state.showR; savePrefs(); render(); };
+  document.getElementById('t-z').onclick = () => { state.showZ = !state.showZ; savePrefs(); render(); };
+  document.getElementById('sz-').onclick = () => { state.scale = Math.max(.8, +(state.scale - .1).toFixed(2)); savePrefs(); render(); };
+  document.getElementById('sz+').onclick = () => { state.scale = Math.min(1.8, +(state.scale + .1).toFixed(2)); savePrefs(); render(); };
+  app.querySelectorAll('.line').forEach(b => b.onclick = () => {
+    const i = +b.dataset.i; state.active = state.active === i ? -1 : i;
+    app.querySelectorAll('.line').forEach(x => x.classList.toggle('on', +x.dataset.i === state.active));
+  });
+}
+
+function openEditor(song) {
+  state.edit = song ? { ...song, isNew: !!song.draft } : { id: newId(), title: '', artist: '', lang: 'ko', orig: '', roma: '', zh: '', isNew: true };
+  state.romaTouched = !!(song && song.roma && song.roma !== romanize(song.orig, song.lang));
+  state.confirmDelete = false;
+  state.view = 'edit'; render(); window.scrollTo(0, 0);
+}
+
+function countLines(t) { return (t || '').split('\n').filter(l => l.trim()).length; }
+
+function renderEditor() {
+  const e = state.edit;
+  app.innerHTML = `
+    <header class="bar">
+      <button class="icon-btn" id="cancel">取消</button>
+      <h1>${e.isNew ? '新建一首' : '编辑歌词'}</h1>
+      <button class="btn primary" id="save">保存</button>
+    </header>
+    <form class="form" id="form" novalidate>
+      <div class="two">
+        <div class="field"><label for="f-title">歌名</label><input id="f-title" value="${esc(e.title)}" placeholder="比如 Love Options" autocomplete="off"></div>
+        <div class="field"><label for="f-artist">歌手</label><input id="f-artist" value="${esc(e.artist)}" placeholder="比如 BESTie" autocomplete="off"></div>
+      </div>
+      <div class="field">
+        <span class="lbl" id="lang-lbl">语言</span>
+        <div class="seg" role="group" aria-labelledby="lang-lbl">
+          ${['ko','ja','en'].map(l => `<button type="button" data-lang="${l}" aria-pressed="${e.lang === l}">${LANG_LABEL[l]}语</button>`).join('')}
+        </div>
+      </div>
+      <div class="field">
+        <label for="f-orig">原文歌词（一句一行，空一行表示分段）</label>
+        <textarea id="f-orig" lang="${e.lang}" placeholder="把原文歌词贴在这里">${esc(e.orig)}</textarea>
+        <p class="hint" id="h-orig"></p>
+      </div>
+      <div class="field" id="roma-field" ${e.lang === 'en' ? 'hidden' : ''}>
+        <div class="field-head">
+          <label for="f-roma">罗马音（自动生成，可以手改）</label>
+          <button type="button" class="linkish" id="regen">按原文重新生成</button>
+        </div>
+        <textarea id="f-roma">${esc(e.roma)}</textarea>
+        <p class="hint" id="h-roma"></p>
+      </div>
+      <div class="field">
+        <label for="f-zh">中文翻译（一句一行，和原文按顺序对上）</label>
+        <textarea id="f-zh" placeholder="从网易云或 QQ 音乐复制过来贴在这里">${esc(e.zh)}</textarea>
+        <p class="hint" id="h-zh"></p>
+      </div>
+      ${e.isNew ? '' : `<div class="actions"><button type="button" class="btn danger" id="del">${state.confirmDelete ? '确认删除这首？再点一次' : '删除这首歌'}</button></div>`}
+    </form>`;
+
+  const $ = id => document.getElementById(id);
+  const orig = $('f-orig'), roma = $('f-roma'), zh = $('f-zh');
+
+  function hints() {
+    const no = countLines(orig.value), nr = countLines(roma.value), nz = countLines(zh.value);
+    $('h-orig').textContent = no ? `${no} 句` : '';
+    const hz = $('h-zh');
+    if (nz && no && nz !== no) { hz.textContent = `中文 ${nz} 句，原文 ${no} 句，对不上的地方会错位。检查一下有没有漏行或多出来的标题行。`; hz.className = 'hint warn'; }
+    else { hz.textContent = nz ? `${nz} 句，和原文对上了` : ''; hz.className = 'hint'; }
+    const hr = $('h-roma');
+    if (e.lang === 'ja' && hasKanji(roma.value)) { hr.textContent = '汉字读音正在查词典，查不到的会原样留着（阅读时标成黄色），可以点「按原文重新生成」再试，或者手改。'; hr.className = 'hint warn'; }
+    else if (e.lang === 'ja') { hr.textContent = '汉字读音按词典生成，个别歌词里的特殊读法（比如「本気」唱成 maji）要手改。'; hr.className = 'hint'; }
+    else if (e.lang === 'ko') { hr.textContent = '按韩语发音规则生成，连音和大部分音变已经处理，少数特殊读法可能要手改。'; hr.className = 'hint'; }
+    else { hr.textContent = nr && no && nr !== no ? `罗马音 ${nr} 句，原文 ${no} 句` : ''; hr.className = 'hint'; }
+  }
+  let jaTimer = null;
+  function syncRoma() {
+    if (!state.romaTouched) {
+      roma.value = romanize(orig.value, e.lang);
+      if (e.lang === 'ja' && hasKanji(orig.value)) {
+        clearTimeout(jaTimer);
+        const src = orig.value;
+        jaTimer = setTimeout(async () => {
+          try { const r = await romanizeAsync(src, 'ja'); if (!state.romaTouched && orig.value === src && document.body.contains(roma)) { roma.value = r; e.roma = r; hints(); } } catch (err) {}
+        }, 700);
+      }
+    }
+    hints();
+  }
+
+  $('f-title').oninput = ev => { e.title = ev.target.value; };
+  $('f-artist').oninput = ev => { e.artist = ev.target.value; };
+  orig.oninput = () => { e.orig = orig.value; syncRoma(); e.roma = roma.value; };
+  roma.oninput = () => { e.roma = roma.value; state.romaTouched = true; hints(); };
+  zh.oninput = () => { e.zh = zh.value; hints(); };
+  const onPaste = (el, after) => el.addEventListener('paste', ev => {
+    const text = ev.clipboardData?.getData('text');
+    if (!text) return;
+    const cleaned = cleanPaste(text);
+    if (cleaned === text) return;
+    ev.preventDefault();
+    const st = el.selectionStart, en = el.selectionEnd;
+    el.value = el.value.slice(0, st) + cleaned + el.value.slice(en);
+    el.selectionStart = el.selectionEnd = st + cleaned.length;
+    after();
+  });
+  onPaste(orig, () => { e.orig = orig.value; syncRoma(); e.roma = roma.value; });
+  onPaste(zh, () => { e.zh = zh.value; hints(); });
+  orig.addEventListener('paste', () => setTimeout(() => {
+    // language auto-pick on the first paste into an empty song
+    if (e.isNew && !state.romaTouched) {
+      const guess = detectLang(orig.value);
+      if (guess !== e.lang) { e.lang = guess; e.orig = orig.value; e.roma = romanize(e.orig, e.lang); renderEditor(); toast('看起来是' + LANG_LABEL[guess] + '语歌，已经切过去了'); }
+    }
+  }, 0));
+
+  app.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
+    e.lang = b.dataset.lang; e.orig = orig.value; e.zh = zh.value;
+    if (!state.romaTouched) e.roma = romanize(e.orig, e.lang); else e.roma = roma.value;
+    renderEditor();
+  });
+  $('regen').onclick = async () => {
+    const b = $('regen'); b.disabled = true; b.textContent = '生成中…';
+    try { roma.value = await romanizeAsync(orig.value, e.lang); toast('罗马音已重新生成'); }
+    catch (err) { roma.value = romanize(orig.value, e.lang); toast('日语词典没加载上，汉字读音先空着'); }
+    e.roma = roma.value; state.romaTouched = false; b.disabled = false; b.textContent = '按原文重新生成'; hints();
+  };
+  $('cancel').onclick = () => {
+    state.view = (e.isNew && !(state.current && state.current.draft)) ? 'list' : 'read';
+    render(); window.scrollTo(0, 0);
+  };
+  $('form').onsubmit = ev => ev.preventDefault();
+  $('save').onclick = async () => {
+    e.title = $('f-title').value.trim(); e.artist = $('f-artist').value.trim();
+    e.orig = cleanPaste(orig.value); e.zh = cleanPaste(zh.value);
+    e.roma = e.lang === 'en' ? '' : roma.value.replace(/\r/g, '').trim();
+    if (!e.orig) { toast('先贴上原文歌词'); orig.focus(); return; }
+    if (!e.title) e.title = e.orig.split('\n')[0].slice(0, 20);
+    const btn = $('save'); btn.disabled = true; btn.textContent = '保存中';
+    try {
+      await store.save(e);
+      const saved = { id: e.id, title: e.title, artist: e.artist, lang: e.lang, orig: e.orig, roma: e.roma, zh: e.zh, updated: Date.now() };
+      state.current = state.songs.find(s => s.id === e.id) || saved;
+      state.view = 'read'; state.active = -1; render(); window.scrollTo(0, 0); toast('已保存');
+    } catch (err) { btn.disabled = false; btn.textContent = '保存'; toast(saveErr(err)); }
+  };
+  const del = $('del');
+  if (del) del.onclick = async () => {
+    if (!state.confirmDelete) { state.confirmDelete = true; e.orig = orig.value; e.roma = roma.value; e.zh = zh.value; e.title = $('f-title').value; e.artist = $('f-artist').value; renderEditor(); return; }
+    try { await store.remove(e.id); state.current = null; state.view = 'list'; render(); toast('已删除'); }
+    catch (err) { toast('删除没成功，稍后再试'); }
+  };
+  hints();
+}
+
+function saveErr(err) {
+  const c = err && err.code;
+  if (c === 'quota_exceeded') return '存储空间满了，删几首不用的歌再存';
+  if (c === 'resource_exhausted') return '操作太快了，等几秒再存';
+  if (c === 'local') return '这个浏览器不让存数据，换成 Claude 里打开试试';
+  if (c === 'invalid_argument') return '这首歌太长存不下，拆成两首试试';
+  return '没存上，检查网络后再点一次保存';
+}
+
+render();
+connect();
+</script>
+</body>
+</html>
