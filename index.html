@@ -6,8 +6,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="跟唱本">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="theme-color" content="#eef0f7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#15161f" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f1ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1a1714" media="(prefers-color-scheme: dark)">
 <title>跟唱本</title>
 <style>
 html { color-scheme: light dark; }
@@ -16,18 +16,19 @@ body { margin: 0; }
 [hidden] { display: none !important; }
 /* Layout: one narrow phone column. Each lyric line is a three-tier stack (original / romanization / Chinese), like a karaoke cue card. */
 :root {
-  --paper: #eef0f7;      /* cool lilac-grey page */
-  --sheet: #fbfbfe;      /* raised surfaces: inputs, list rows */
-  --ink: #1d2033;        /* original lyrics */
-  --muted: #646a85;      /* translation, captions */
-  --rule: #d6d9e8;
-  --cue: #c2186b;        /* romanization + accent */
-  --cue-soft: #f7dcea;   /* active line wash */
-  --warn: #9a5b00;
-  --warn-soft: #fbecd2;
-  --good: #1e7a46;
+  /* warm brown, office-friendly: linen page, espresso ink, saddle-leather accent */
+  --paper: #f4f1ec;      /* linen page */
+  --sheet: #fdfcfa;      /* raised surfaces: inputs, list rows */
+  --ink: #2b2420;        /* original lyrics */
+  --muted: #776a60;      /* translation, captions */
+  --rule: #e2dbd2;
+  --cue: #8a5a35;        /* romanization + accent */
+  --cue-soft: #ede3d7;   /* active line wash */
+  --warn: #a3412a;
+  --warn-soft: #f6e3dc;
+  --good: #3f6b3a;
 
-  --f-display: ui-rounded, "SF Pro Rounded", "PingFang SC", system-ui, sans-serif;
+  --f-display: system-ui, -apple-system, "PingFang SC", sans-serif;
   --f-orig: "Apple SD Gothic Neo", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Malgun Gothic", "Noto Sans KR", "Noto Sans JP", "PingFang SC", system-ui, sans-serif;
   --f-roma: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --f-zh: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
@@ -36,14 +37,14 @@ body { margin: 0; }
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --paper: #15161f; --sheet: #1e2030; --ink: #eceef8; --muted: #9da2bd; --rule: #2e3147;
-    --cue: #ff7fb4; --cue-soft: #3a1f30; --warn: #f0b860; --warn-soft: #3a2d17; --good: #6fd49a;
+    --paper: #1a1714; --sheet: #24201c; --ink: #ede6de; --muted: #a89b8f; --rule: #3a332d;
+    --cue: #d4a373; --cue-soft: #3a2d22; --warn: #e08a6d; --warn-soft: #3b241d; --good: #9cc58f;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --paper: #15161f; --sheet: #1e2030; --ink: #eceef8; --muted: #9da2bd; --rule: #2e3147;
-  --cue: #ff7fb4; --cue-soft: #3a1f30; --warn: #f0b860; --warn-soft: #3a2d17; --good: #6fd49a;
+  --paper: #1a1714; --sheet: #24201c; --ink: #ede6de; --muted: #a89b8f; --rule: #3a332d;
+  --cue: #d4a373; --cue-soft: #3a2d22; --warn: #e08a6d; --warn-soft: #3b241d; --good: #9cc58f;
   color-scheme: dark;
 }
 
@@ -76,8 +77,8 @@ button { cursor: pointer; }
   border-bottom: 1px solid var(--rule);
 }
 .bar h1 { margin: 0; flex: 1; min-width: 0; font-size: 1.05rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.brand { font-family: var(--f-display); font-weight: 800; font-size: 1.6rem; letter-spacing: .01em; color: var(--ink); }
-.brand b { color: var(--cue); font-weight: 800; }
+.brand { font-family: var(--f-display); font-weight: 700; font-size: 1.6rem; letter-spacing: .01em; color: var(--ink); }
+.brand b { color: var(--cue); font-weight: 700; }
 .icon-btn {
   border: 0; background: transparent; border-radius: 10px;
   min-width: 40px; height: 40px; padding: 0 10px; display: inline-grid; place-items: center;
@@ -140,7 +141,7 @@ button { cursor: pointer; }
 }
 .chip[aria-pressed="true"] { border-color: var(--cue); color: var(--cue); }
 .tools .spacer { flex: 1; }
-.song-title { font-family: var(--f-display); font-weight: 800; font-size: 2rem; line-height: 1.15; margin: 16px 0 2px; text-wrap: balance; overflow-wrap: anywhere; }
+.song-title { font-family: var(--f-display); font-weight: 700; font-size: 1.85rem; line-height: 1.15; margin: 16px 0 2px; text-wrap: balance; overflow-wrap: anywhere; }
 .song-artist { color: var(--muted); margin: 0 0 8px; }
 .lyrics { display: grid; gap: 4px; }
 .stanza-gap { height: 18px; }
