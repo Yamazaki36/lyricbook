@@ -678,13 +678,13 @@ function renderGh() {
       <h1>连接 GitHub</h1>
     </header>
     <div class="form">
-      <p class="note">歌词会存进你的 GitHub 私有仓库。需要一把只能开这个仓库的钥匙，在 GitHub 上建一次就行，大约 2 分钟。</p>
+      <p class="note">歌词会存进你的 GitHub 私有仓库。需要一把只能开这个仓库的钥匙，建一次就行。名字、有效期、权限都已经帮你填好了。</p>
+      <a class="btn primary" style="justify-self:start;text-decoration:none" target="_blank" rel="noopener"
+         href="https://github.com/settings/personal-access-tokens/new?name=%E8%B7%9F%E5%94%B1%E6%9C%AC&amp;description=%E8%B7%9F%E5%94%B1%E6%9C%AC%E5%90%8C%E6%AD%A5%E6%AD%8C%E5%8D%95&amp;expires_in=none&amp;contents=write">去 GitHub 生成钥匙</a>
       <ol class="steps">
-        <li>打开 <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub 新建钥匙页面</a>（Fine-grained token）。</li>
-        <li><b>Token name</b> 随便填，比如「跟唱本」。<b>Expiration</b> 选最长的。</li>
-        <li><b>Repository access</b> 选 <b>Only select repositories</b>，再选 <b>lyricbook-data</b>。</li>
-        <li><b>Permissions</b> 里找到 <b>Contents</b>，改成 <b>Read and write</b>。</li>
-        <li>点最下面的 <b>Generate token</b>，复制 <code>github_pat_</code> 开头的那一串，粘到下面。</li>
+        <li>在打开的页面里，<b>Repository access</b> 选 <b>Only select repositories</b>，再选 <b>lyricbook-data</b>。</li>
+        <li>拉到最下面点 <b>Generate token</b>，复制 <code>github_pat_</code> 开头的那一串。</li>
+        <li>回到这里粘进下面的框，会自动连上。</li>
       </ol>
       <div class="field">
         <label for="gh-token">钥匙</label>
@@ -698,6 +698,9 @@ function renderGh() {
       <div class="actions"><span class="hint" id="gh-msg"></span><button class="btn primary" id="gh-save">连接</button></div>
     </div>`;
   document.getElementById('cancel').onclick = () => { state.view = 'list'; render(); };
+  document.getElementById('gh-token').addEventListener('paste', () => setTimeout(() => {
+    if (/^github_pat_\w{20,}$/.test(document.getElementById('gh-token').value.trim())) document.getElementById('gh-save').click();
+  }, 0));
   document.getElementById('gh-save').onclick = async () => {
     const token = document.getElementById('gh-token').value.trim();
     const repoIn = document.getElementById('gh-repo').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, '');
