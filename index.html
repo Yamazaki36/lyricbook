@@ -289,14 +289,23 @@ function loadTokenizer() {
   return tokenizerP;
 }
 const PARTICLE = { 'は': 'wa', 'へ': 'e', 'を': 'wo' };
-function romanizeJaLine(tok, line) {
+function romanizeJaLine(tok, line, ruby) {
   // each word is a list of segments: kana strings (romanized together, so っ carries over) or ready romaji {r}
+  // furigana from the source (ruby, in order) beats the dictionary's reading
   const words = [];
+  let ri = 0;
   for (const t of tok.tokenize(line)) {
     const surf = t.surface_form;
     if (/^\s+$/.test(surf)) continue;
     let seg;
-    if (t.pos === '助詞' && PARTICLE[surf]) seg = { r: PARTICLE[surf] };
+    const rb = ruby && ruby[ri];
+    if (rb && surf.startsWith(rb.base) && /^[぀-ヿ]*$/.test(surf.slice(rb.base.length))) {
+      seg = rb.reading + surf.slice(rb.base.length); ri++;
+    } else if (rb && rb.base.startsWith(surf) && /[一-鿿々]/.test(surf)) {
+      // the dictionary split one annotated word into pieces: use the whole reading once, skip the rest of the pieces
+      seg = rb.reading; rb.base = rb.base.slice(surf.length);
+      if (!rb.base) ri++; else rb.reading = '';
+    } else if (t.pos === '助詞' && PARTICLE[surf]) seg = { r: PARTICLE[surf] };
     else if (t.pos === '記号' || !/[぀-ヿ一-鿿々]/.test(surf)) seg = { r: romanizeJa(surf) };
     else seg = t.reading && t.reading !== '*' ? t.reading : surf;
     const prev = words[words.length - 1];
@@ -315,10 +324,10 @@ function romanizeJaLine(tok, line) {
   };
   return words.map(wordToRoma).join(' ').replace(/\s+([,.!?])/g, '$1').replace(/ {2,}/g, ' ').trim();
 }
-async function romanizeAsync(text, lang) {
+async function romanizeAsync(text, lang, rubyLines) {
   if (lang !== 'ja') return romanize(text, lang);
   const tok = await loadTokenizer();
-  return text.split('\n').map(l => l.trim() ? romanizeJaLine(tok, l) : '').join('\n');
+  return text.split('\n').map((l, i) => l.trim() ? romanizeJaLine(tok, l, rubyLines && rubyLines[i] ? rubyLines[i].map(r => ({ ...r })) : null) : '').join('\n');
 }
 
 function detectLang(text) {
@@ -362,14 +371,27 @@ function classify(part, lang) {
   return 'other';
 }
 
+// "男(おとこ)の" -> text "男の" + ruby [{base:"男", reading:"おとこ"}]; kana = "おとこの"
+const RE_RUBY = /([一-鿿々]+)\s*[(（]([぀-ヿ]+)[)）]/g;
+function splitRuby(line) {
+  const ruby = [];
+  const text = line.replace(RE_RUBY, (m, base, reading) => { ruby.push({ base, reading }); return base; });
+  const kana = line.replace(RE_RUBY, (m, base, reading) => reading);
+  return { text, ruby, kana };
+}
+
 function parseBlob(raw) {
   const text = cleanPaste(raw);
   const lang = detectLang(text);
   let title = '', artist = '';
-  const O = [], R = [], Z = [];
+  const O = [], R = [], Z = [], RB = [], KN = [];
   let pend = null; // {o, r}
-  const flush = () => { if (pend) { O.push(pend.o); R.push(pend.r || ''); Z.push(''); pend = null; } };
-  const gap = () => { flush(); if (O.length && O[O.length - 1] !== '') { O.push(''); R.push(''); Z.push(''); } };
+  // the original line goes in without its furigana; the readings are kept for romanization
+  const pushO = (o, r, z) => { const s = lang === 'ja' ? splitRuby(o) : { text: o, ruby: [], kana: o }; O.push(s.text); RB.push(s.ruby); KN.push(s.kana); R.push(r || ''); Z.push(z || ''); };
+  const flush = () => { if (pend) { pushO(pend.o, pend.r, ''); pend = null; } };
+  const gap = () => { flush(); if (O.length && O[O.length - 1] !== '') { O.push(''); R.push(''); Z.push(''); RB.push([]); KN.push(''); } };
+  // a short line before the lyrics start, like "男の勲章 (男人的勋章)", is the title
+  const looksLikeTitle = l => l.length <= 40 && !/[，。！？!?：:、…~～]$/.test(l) && !/(原文|翻译|翻譯|对照|對照|歌词|歌詞)/.test(l) && !/[。，]/.test(l);
 
   for (const rawLine of text.split('\n')) {
     const line = rawLine.trim();
@@ -392,25 +414,27 @@ function parseBlob(raw) {
       const rest = parts.slice(1), rk = kinds.slice(1);
       const r = rest.filter((p, i) => rk[i] === 'latin').join(' ');
       const z = rest.filter((p, i) => rk[i] === 'zh' || rk[i] === 'other').join(' ');
-      O.push(parts[0]); R.push(r); Z.push(z);
+      pushO(parts[0], r, z);
       continue;
     }
     const k = classify(line, lang);
     if (k === 'orig') { flush(); pend = { o: line, r: '' }; continue; }
     if (k === 'latin' && pend && !pend.r) { pend.r = line; continue; }
-    if (k === 'zh' && pend) { O.push(pend.o); R.push(pend.r || ''); Z.push(line); pend = null; continue; }
+    if (k === 'zh' && pend) { pushO(pend.o, pend.r, line); pend = null; continue; }
+    if (!title && !O.length && !pend && k !== 'zh' && looksLikeTitle(line)) { title = line.replace(/^[^\p{L}\p{N}]+/u, '').trim(); continue; }
     // anything else (intro text, headers, notes) is dropped
   }
   flush();
-  while (O.length && O[O.length - 1] === '') { O.pop(); R.pop(); Z.pop(); }
+  const drop = i => { O.splice(i, 1); R.splice(i, 1); Z.splice(i, 1); RB.splice(i, 1); KN.splice(i, 1); };
+  while (O.length && O[O.length - 1] === '') drop(O.length - 1);
   let count = O.filter(Boolean).length;
   // many sources put a blank line after every line; those aren't real verse breaks
   if (O.length - count >= count * 0.6) {
-    for (let i = O.length - 1; i >= 0; i--) if (!O[i]) { O.splice(i, 1); R.splice(i, 1); Z.splice(i, 1); }
+    for (let i = O.length - 1; i >= 0; i--) if (!O[i]) drop(i);
   }
-  const gen = romanize(O.join('\n'), lang).split('\n');
+  const gen = romanize(KN.join('\n'), lang).split('\n');
   const roma = lang === 'en' ? '' : O.map((o, i) => (o ? (R[i] || gen[i] || '') : '')).join('\n');
-  return { lang, title, artist, orig: O.join('\n'), roma, romaProvided: R.some(Boolean), zh: Z.join('\n'), count, zhCount: Z.filter(Boolean).length };
+  return { lang, title, artist, orig: O.join('\n'), roma, ruby: RB, romaProvided: R.some(Boolean), zh: Z.join('\n'), count, zhCount: Z.filter(Boolean).length };
 }
 
 /* ---------------- data ---------------- */
@@ -645,7 +669,7 @@ function renderPaste() {
     if (p.lang === 'ja' && !p.romaProvided) {
       const btn = document.getElementById('go');
       busy = true; btn.disabled = true; btn.textContent = '正在查日语词典…';
-      try { p.roma = await romanizeAsync(p.orig, 'ja'); }
+      try { p.roma = await romanizeAsync(p.orig, 'ja', p.ruby); }
       catch (err) { toast('日语词典没加载上，汉字读音先空着，网络好了在歌词页点「补全汉字读音」'); }
       busy = false;
       if (state.view !== 'paste') return;
