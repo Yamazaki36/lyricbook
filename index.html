@@ -1774,7 +1774,10 @@ function renderEditor() {
         </div>
       </div>
       <div class="field">
-        <label for="f-orig">原文歌词（一句一行，空一行表示分段）</label>
+        <div class="field-head">
+          <label for="f-orig">原文歌词（一句一行，空一行表示分段）</label>
+          ${e.isNew ? '' : '<button type="button" class="linkish" id="wipe">整首换新</button>'}
+        </div>
         <textarea id="f-orig" lang="${e.lang}" placeholder="把原文歌词贴在这里">${esc(e.orig)}</textarea>
         <p class="hint" id="h-orig"></p>
       </div>
@@ -1855,6 +1858,14 @@ function renderEditor() {
     if (!state.romaTouched) e.roma = romanize(e.orig, e.lang); else e.roma = roma.value;
     renderEditor();
   });
+  // replacing a whole song: clear the three boxes (title, artist, id and notes stay), then the next paste regenerates romaji
+  const wipe = $('wipe');
+  if (wipe) wipe.onclick = () => {
+    if (wipe.dataset.sure !== '1') { wipe.dataset.sure = '1'; wipe.textContent = '清空原文、罗马音、中文？再点一次'; return; }
+    orig.value = roma.value = zh.value = ''; e.orig = e.roma = e.zh = '';
+    state.romaTouched = false; wipe.dataset.sure = ''; wipe.textContent = '整首换新';
+    hints(); orig.focus(); toast('已清空，把新歌词贴进原文框，罗马音会自动生成');
+  };
   $('regen').onclick = async () => {
     const b = $('regen'); b.disabled = true; b.textContent = '生成中…';
     try { roma.value = await romanizeAsync(orig.value, e.lang); toast('罗马音已重新生成'); }
