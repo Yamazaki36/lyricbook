@@ -1432,7 +1432,7 @@ function renderList() {
     if (!state.songs.length) state.manage = false;
     render(); toast('已删除《' + ((s && s.title) || '未命名') + '》');
   });
-  app.querySelectorAll('button.song-row').forEach(b => b.onclick = () => {
+  app.querySelectorAll('button.song-row[data-id]').forEach(b => b.onclick = () => { // not the word book entry, which shares the row style
     const id = b.dataset.id;
     state.current = id === 'example' ? EXAMPLE : state.songs.find(s => s.id === id);
     state.view = 'read'; state.active = -1; render(); window.scrollTo(0, 0);
