@@ -25,6 +25,7 @@ body { margin: 0; }
   --cue-soft: #f7dcea;   /* active line wash */
   --warn: #9a5b00;
   --warn-soft: #fbecd2;
+  --good: #1e7a46;
 
   --f-display: ui-rounded, "SF Pro Rounded", "PingFang SC", system-ui, sans-serif;
   --f-orig: "Apple SD Gothic Neo", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Malgun Gothic", "Noto Sans KR", "Noto Sans JP", "PingFang SC", system-ui, sans-serif;
@@ -36,13 +37,13 @@ body { margin: 0; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --paper: #15161f; --sheet: #1e2030; --ink: #eceef8; --muted: #9da2bd; --rule: #2e3147;
-    --cue: #ff7fb4; --cue-soft: #3a1f30; --warn: #f0b860; --warn-soft: #3a2d17;
+    --cue: #ff7fb4; --cue-soft: #3a1f30; --warn: #f0b860; --warn-soft: #3a2d17; --good: #6fd49a;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
   --paper: #15161f; --sheet: #1e2030; --ink: #eceef8; --muted: #9da2bd; --rule: #2e3147;
-  --cue: #ff7fb4; --cue-soft: #3a1f30; --warn: #f0b860; --warn-soft: #3a2d17;
+  --cue: #ff7fb4; --cue-soft: #3a1f30; --warn: #f0b860; --warn-soft: #3a2d17; --good: #6fd49a;
   color-scheme: dark;
 }
 
@@ -219,6 +220,21 @@ button { cursor: pointer; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
 .actions .right { display: flex; gap: 10px; }
 
+/* practice bar: listen / record / check */
+.practice { display: flex; flex-wrap: wrap; gap: 8px; }
+.practice .chip { font-size: .85rem; }
+.practice .chip.rec-on { border-color: var(--warn); color: var(--warn); }
+.p-result { display: grid; gap: 8px; }
+.p-result:empty { display: none; }
+.p-heard { font-size: .9rem; color: var(--muted); overflow-wrap: anywhere; }
+.p-heard b { color: var(--ink); font-weight: 600; }
+.p-score { font-weight: 700; font-size: 1.05rem; }
+.word.hit { border-color: var(--good); }
+.word.hit .w-text { color: var(--good); }
+.word.miss { border-color: var(--warn); border-style: dashed; }
+.word.miss .w-text { color: var(--warn); }
+.d-say { border: 0; background: var(--sheet); color: var(--cue); border-radius: 999px; height: 34px; padding: 0 12px; font-size: .85rem; font-weight: 600; flex: none; }
+
 /* dictionary pop-up */
 .dict-back { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 30; }
 .dict-sheet {
@@ -365,10 +381,10 @@ function jaAttaches(t, lastPos) {
   return t.pos === '助動詞' || (t.pos === '助詞' && t.pos_detail_1 === '接続助詞') ||
     t.pos_detail_1 === '非自立' || t.pos_detail_1 === '接尾';
 }
-function romanizeJaLine(tok, line, ruby) {
+function romanizeJaLine(tok, line, ruby, outWords) {
   // each word is a list of segments: kana strings (romanized together, so っ carries over) or ready romaji {r}
   // furigana from the source (ruby, in order) beats the dictionary's reading
-  const words = [];
+  const words = [], surfs = [];
   let ri = 0, lastPos = '';
   for (const t of tok.tokenize(line)) {
     const surf = t.surface_form;
@@ -389,13 +405,14 @@ function romanizeJaLine(tok, line, ruby) {
     const attach = prev && (t.pos === '記号' || jaAttaches(t, lastPos) ||
       (typeof lastSeg === 'string' && /[ッっ]$/.test(lastSeg)));
     lastPos = t.pos;
-    if (attach) prev.push(seg); else words.push([seg]);
+    if (attach) { prev.push(seg); surfs[surfs.length - 1] += surf; } else { words.push([seg]); surfs.push(surf); }
   }
   const wordToRoma = w => {
     let out = '', kana = '';
     for (const s of w) { if (typeof s === 'string') kana += s; else { out += romanizeJa(kana) + s.r; kana = ''; } }
     return out + romanizeJa(kana);
   };
+  if (outWords) words.forEach((w, i) => outWords.push({ surf: surfs[i], roma: wordToRoma(w) }));
   return words.map(wordToRoma).join(' ').replace(/\s+([,.!?])/g, '$1').replace(/ {2,}/g, ' ').trim();
 }
 async function romanizeAsync(text, lang, rubyLines) {
@@ -636,7 +653,7 @@ async function lineWords(line, lang) {
   }
   return words.map(w => ({
     text: w.text, roma: w.lang === 'ja' ? (w.particle && PARTICLE[w.text] ? PARTICLE[w.text] : romanizeJa(w.kana)) : '',
-    pos: w.pos, base: w.base !== w.text ? w.base : '', look: w.base, lang: w.lang, particle: w.particle,
+    pos: w.pos, base: w.base !== w.text ? w.base : '', look: w.base, lang: w.lang, particle: w.particle, kana: w.kana,
   }));
 }
 function wordPanelHTML(words) {
@@ -648,7 +665,191 @@ function wordPanelHTML(words) {
       ${w.roma ? `<span class="w-roma">${esc(w.roma)}</span>` : ''}
       ${w.pos || w.base ? `<span class="w-pos">${esc([w.pos, w.base ? '原形 ' + w.base : ''].filter(Boolean).join(' · '))}</span>` : ''}
     </a>`).join('')}</div>
-    <p class="hint">点词看中文释义（来自有道词典）。</p>`;
+    <p class="hint">点词看中文释义（来自有道词典）。「测发音」请念出来，不要唱。</p>`;
+}
+
+/* ---------------- practice: listen, record yourself, check what the phone heard ----------------
+   Listening uses the phone's own voices (works offline). Recording stays on the phone.
+   Checking uses Safari's speech recognition: it turns what you read into text and we compare that with the line,
+   so it tells whether you were understood, not how native the accent is. Read the line; singing is rarely recognized. */
+const SPEECH_LANG = { ja: 'ja-JP', ko: 'ko-KR', en: 'en-US' };
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if ('speechSynthesis' in window) { speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices(); }
+function speak(text, lang, rate = 1) {
+  if (!('speechSynthesis' in window)) { toast('这个浏览器不能朗读'); return; }
+  const L = SPEECH_LANG[lang];
+  const voices = speechSynthesis.getVoices();
+  const v = voices.find(x => x.lang.replace('_', '-') === L && x.localService) || voices.find(x => x.lang.replace('_', '-') === L);
+  if (voices.length && !v) toast(`手机里没有${LANG_LABEL[lang] || ''}语朗读声音：设置 → 辅助功能 → 朗读内容 → 声音 里下载一个`);
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = L; if (v) u.voice = v; u.rate = rate;
+  speechSynthesis.speak(u);
+}
+
+// romaji -> hiragana, for reading a word the way the page writes it (towa -> とわ)
+const ROMA2KANA = (() => {
+  const m = {};
+  for (const [k, r] of Object.entries(KANA)) if (!'ぁぃぅぇぉゃゅょゎ'.includes(k) && !(r in m)) m[r] = k;
+  for (const k of 'きぎしじちにひびぴみり') {
+    const r = KANA[k], st = ['shi', 'chi', 'ji'].includes(r) ? r.slice(0, -1) : r.slice(0, -1) + 'y';
+    [['ゃ', 'a'], ['ゅ', 'u'], ['ょ', 'o']].forEach(([small, v]) => { if (!((st + v) in m)) m[st + v] = k + small; });
+  }
+  Object.assign(m, { fa: 'ふぁ', fi: 'ふぃ', fe: 'ふぇ', fo: 'ふぉ', ti: 'てぃ', di: 'でぃ', she: 'しぇ', che: 'ちぇ', je: 'じぇ', wi: 'うぃ', we: 'うぇ' });
+  return m;
+})();
+function romaToKana(word) {
+  const s = word.toLowerCase();
+  let out = '';
+  for (let i = 0; i < s.length;) {
+    const c = s[i];
+    if (!/[a-z]/.test(c)) { if (c !== "'") out += c; i++; continue; }
+    if (c === 'n' && (i + 1 >= s.length || !/[aeiouy]/.test(s[i + 1]))) { out += 'ん'; i++; continue; }
+    if (s[i + 1] === c && !'aeioun'.includes(c)) { out += 'っ'; i++; continue; }
+    if (c === 't' && s.startsWith('tch', i)) { out += 'っ'; i++; continue; }
+    let hit = false;
+    for (const len of [3, 2, 1]) { const piece = s.slice(i, i + len); if (ROMA2KANA[piece]) { out += ROMA2KANA[piece]; i += len; hit = true; break; } }
+    if (!hit) { out += c; i++; }
+  }
+  return out;
+}
+// what to hand the voice for a Japanese line: the original text, except words whose romaji on the page
+// differs from the dictionary's reading (furigana from the paste, or her own edits) are read as written in romaji
+async function jaSpeechText(orig, roma) {
+  if (!roma) return orig;
+  try {
+    const tok = await loadTokenizer();
+    const words = []; romanizeJaLine(tok, orig, null, words);
+    const norm = x => (x || '').toLowerCase().replace(/[^a-z]/g, '');
+    const R = roma.split(/\s+/).filter(x => norm(x));
+    const W = words.filter(w => norm(w.roma));
+    if (W.length !== R.length) return norm(words.map(w => w.roma).join('')) === norm(roma) ? orig : romaToKana(roma);
+    let k = 0;
+    return words.map(w => { if (!norm(w.roma)) return w.surf; const r = R[k++]; return norm(r) === norm(w.roma) ? w.surf : romaToKana(r); }).join('');
+  } catch (e) { return orig; }
+}
+
+// compare what was heard with the line: the longest common subsequence of sounds, then mark each word
+function lcsMarks(exp, got) {
+  const n = exp.length, m = got.length;
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = exp[i] === got[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const hit = new Array(n).fill(false);
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (exp[i] === got[j]) { hit[i] = true; i++; j++; } else if (dp[i + 1][j] >= dp[i][j + 1]) i++; else j++;
+  }
+  return hit;
+}
+const toHira = x => x.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
+async function soundsOf(text, lang) {
+  if (lang === 'en') return (text.toLowerCase().match(/[a-z']+/g) || []);
+  if (lang === 'ko') return [...text.replace(/[^가-힣]/g, '')];
+  const tok = await loadTokenizer();
+  return [...toHira(tok.tokenize(text).map(t => t.reading && t.reading !== '*' ? t.reading : t.surface_form).join('')).replace(/[^ぁ-ゖ]/g, '')];
+}
+async function scoreReading(words, heard, lang) {
+  const unitsOf = w => lang === 'en' ? [w.look] : lang === 'ko' ? [...w.text.replace(/[^가-힣]/g, '')] : [...toHira(w.kana || w.text).replace(/[^ぁ-ゖ]/g, '')];
+  const per = words.map(unitsOf);
+  const exp = per.flat();
+  const hit = lcsMarks(exp, await soundsOf(heard, lang));
+  let k = 0;
+  const marks = per.map(u => { const h = u.filter(() => hit[k++]).length; return u.length ? h / u.length >= 0.6 : true; });
+  return { marks, score: exp.length ? Math.round(hit.filter(Boolean).length / exp.length * 100) : 0 };
+}
+function listenOnce(lang, onStart) {
+  return new Promise((resolve, reject) => {
+    const r = new SR();
+    r.lang = SPEECH_LANG[lang]; r.interimResults = false; r.maxAlternatives = 1; r.continuous = false;
+    let done = false;
+    r.onstart = () => onStart && onStart(() => r.stop());
+    r.onresult = e => { done = true; resolve([...e.results].map(x => x[0].transcript).join(' ')); };
+    r.onerror = e => { if (!done) { done = true; reject(e.error || 'error'); } };
+    r.onend = () => { if (!done) { done = true; reject('no-speech'); } };
+    r.start();
+  });
+}
+const SR_ERR = {
+  'not-allowed': '没有麦克风或语音识别权限。到 设置 → Safari → 麦克风 里允许，再点一次。',
+  'service-not-allowed': '语音识别用不了：要在 设置 → Siri 里打开 Siri 或「听写」。',
+  'no-speech': '没听到声音。点「测发音」后对着手机把这句读出来（念，不要唱）。',
+  'audio-capture': '麦克风被别的功能占着，停掉录音再试。',
+  'network': '语音识别要联网，网络不通。',
+};
+
+// recording yourself, kept only in memory on this phone
+let recNow = null, recUrl = '';
+async function startRecording(onStop) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const mr = new MediaRecorder(stream);
+  const chunks = [];
+  mr.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  mr.onstop = () => {
+    stream.getTracks().forEach(t => t.stop());
+    if (recUrl) URL.revokeObjectURL(recUrl);
+    recUrl = URL.createObjectURL(new Blob(chunks, { type: mr.mimeType || 'audio/mp4' }));
+    recNow = null; onStop();
+  };
+  mr.start();
+  recNow = mr;
+  setTimeout(() => { if (recNow === mr) mr.stop(); }, 30000);
+}
+function stopRecording() { if (recNow) recNow.stop(); }
+
+function practiceHTML(lang) {
+  if (!SPEECH_LANG[lang]) return '';
+  return `<div class="practice">
+      <button class="chip" data-p="say">▶ 朗读</button>
+      <button class="chip" data-p="slow">▶ 慢速</button>
+      ${navigator.mediaDevices && window.MediaRecorder ? '<button class="chip" data-p="rec">● 录我的</button><button class="chip" data-p="mine" hidden>▶ 听我的</button>' : ''}
+      ${SR ? '<button class="chip" data-p="check">🎤 测发音</button>' : ''}
+    </div>
+    <div class="p-result"></div>`;
+}
+// wire the practice bar in a word panel; words = lineWords() result, in the same order as the .word chips
+function wirePractice(panel, s, orig, roma, words) {
+  const bar = panel.querySelector('.practice'); if (!bar) return;
+  const out = panel.querySelector('.p-result');
+  const chips = [...panel.querySelectorAll('.word')];
+  const btn = k => bar.querySelector(`[data-p="${k}"]`);
+  // worked out ahead of time: iOS only lets a page speak straight from the tap, not after waiting on something
+  let spoken = orig;
+  if (s.lang === 'ja') jaSpeechText(orig, roma).then(t => { spoken = t; });
+  const sayLine = rate => speak(spoken, s.lang, rate);
+  btn('say').onclick = () => sayLine(1);
+  btn('slow').onclick = () => sayLine(0.6);
+  const rec = btn('rec'), mine = btn('mine');
+  if (rec) rec.onclick = async () => {
+    if (recNow) { stopRecording(); return; }
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    try {
+      await startRecording(() => { rec.textContent = '● 重录'; rec.classList.remove('rec-on'); mine.hidden = false; });
+      rec.textContent = '■ 停止'; rec.classList.add('rec-on');
+    } catch (e) { toast('录不了音：到 设置 → Safari → 麦克风 里允许这个网页使用麦克风'); }
+  };
+  if (mine) mine.onclick = () => { if (recUrl) new Audio(recUrl).play(); };
+  const chk = btn('check');
+  if (chk) chk.onclick = async () => {
+    if (chk.dataset.stop) { if (chk._stop) chk._stop(); return; }
+    if (recNow) { toast('先停掉录音'); return; }
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    chips.forEach(c => c.classList.remove('hit', 'miss'));
+    out.innerHTML = '<p class="hint">在听…把这句念出来，念完停一下（念，不要唱）。</p>';
+    chk.textContent = '■ 读完了'; chk.dataset.stop = '1'; chk.classList.add('rec-on');
+    const reset = () => { chk.textContent = '🎤 测发音'; delete chk.dataset.stop; chk.classList.remove('rec-on'); chk._stop = null; };
+    let heard;
+    try { heard = await listenOnce(s.lang, stop => { chk._stop = stop; }); }
+    catch (err) { reset(); out.innerHTML = `<p class="hint warn">${esc(SR_ERR[err] || '语音识别出错了（' + err + '），再试一次。')}</p>`; return; }
+    reset();
+    let r;
+    try { r = await scoreReading(words, heard, s.lang); }
+    catch (e) { out.innerHTML = '<p class="hint warn">比对时日语词典没加载上，检查网络后再试。</p>'; return; }
+    r.marks.forEach((ok, i) => chips[i] && chips[i].classList.add(ok ? 'hit' : 'miss'));
+    const missed = r.marks.filter(ok => !ok).length;
+    out.innerHTML = `
+      <span class="p-score">吻合度 ${r.score}%</span>
+      <span class="p-heard">手机听到的是：<b lang="${esc(s.lang)}">${esc(heard)}</b></span>
+      <p class="hint">${missed ? `虚线框的 ${missed} 个词没对上，点「慢速」听一下再试。` : '每个词都对上了。'}这里只能看出手机听不听得懂，测不出语调和口音。</p>`;
+  };
 }
 
 /* ---------------- dictionary pop-up ----------------
@@ -707,10 +908,11 @@ async function openDict(w) {
     <div class="d-head"><div class="d-title">
       <span class="d-word" lang="${esc(w.lang)}">${esc(w.text || w.look)}</span>
       ${sub ? `<span class="d-sub">${esc(sub)}</span>` : ''}${pos ? `<span class="d-pos">${esc(pos)}</span>` : ''}
-    </div><button class="d-close" aria-label="关闭">✕</button></div>
+    </div>${SPEECH_LANG[w.lang] ? '<button class="d-say" aria-label="朗读这个词">▶ 读</button>' : ''}<button class="d-close" aria-label="关闭">✕</button></div>
     <div class="d-body"><p class="hint">查词中…</p></div>
     <a class="d-more" href="${dictUrl(w.look, w.lang)}" target="_blank" rel="noopener">在有道打开完整释义 ↗</a>`;
   sh.querySelector('.d-close').onclick = closeDict;
+  const say = sh.querySelector('.d-say'); if (say) say.onclick = () => speak(w.text || w.look, w.lang);
   document.body.append(back, sh);
   const body = sh.querySelector('.d-body');
   const stem = w.lang === 'ko' ? koStem(w.look) : '';
@@ -1194,8 +1396,12 @@ function renderReader() {
     panel.innerHTML = `<p class="hint">${s.lang === 'ja' ? '正在分词…（第一次要加载日语词典）' : '正在分词…'}</p>`;
     b.after(panel);
     const lineText = b.querySelector('.o').textContent;
-    try { panel.innerHTML = wordPanelHTML(await lineWords(lineText, s.lang)); }
-    catch (err) { panel.innerHTML = '<p class="hint warn">日语词典没加载上，检查网络后再点一次这句。</p>'; }
+    const li = lines.find(x => x && x.i === +b.dataset.i);
+    try {
+      const words = await lineWords(lineText, s.lang);
+      panel.innerHTML = practiceHTML(s.lang) + wordPanelHTML(words);
+      wirePractice(panel, s, lineText, li ? li.r : '', words);
+    } catch (err) { panel.innerHTML = '<p class="hint warn">日语词典没加载上，检查网络后再点一次这句。</p>'; }
   };
   app.querySelectorAll('.line').forEach(b => b.onclick = () => {
     const i = +b.dataset.i; state.active = state.active === i ? -1 : i;
