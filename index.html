@@ -183,10 +183,16 @@ button { cursor: pointer; }
 .n-bg p, .n-gram p { color: var(--ink); }
 .n-vocab { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
 .n-vocab li { display: grid; gap: 3px; padding-block: 10px; border-top: 1px solid var(--rule); }
-.v-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .v-word { font-family: var(--f-orig); font-weight: 700; font-size: 1.12rem; }
 .v-read { font-family: var(--f-roma); font-size: .8rem; color: var(--cue); }
-.v-look { margin-left: auto; font-size: .78rem; color: var(--muted); }
+.v-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.n-vocab .v-head { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 10px; }
+.v-name { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; min-width: 0; }
+.v-acts { display: flex; align-items: center; gap: 10px; }
+.v-look { font-size: .78rem; color: var(--muted); }
+.v-save { border: 1px solid var(--rule); background: transparent; color: var(--cue); border-radius: 999px; height: 26px; padding: 0 10px; font-size: .75rem; font-weight: 600; }
+.v-save[aria-pressed="true"] { background: var(--cue-soft); border-color: transparent; }
+#vocab-all:disabled { color: var(--muted); opacity: 1; }
 .v-mean { font-size: .95rem; }
 .v-note { font-size: .85rem; color: var(--muted); line-height: 1.6; }
 .n-gram { display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; background: var(--sheet); border: 1px solid var(--rule); }
@@ -665,6 +671,7 @@ const REVIEW_DAYS = [0, 1, 2, 4, 7, 15, 30];
 const DAY = 86400000;
 const WB_FIELDS = ['id', 'lang', 'word', 'text', 'reading', 'meaning', 'song', 'line', 'added', 'level', 'due', 'updated', 'deleted'];
 const cleanWord = w => { const o = {}; for (const k of WB_FIELDS) if (w[k] !== undefined && w[k] !== null) o[k] = w[k]; return o; };
+let paintVocab = null; // set while a song's notes are on screen, repaints the saved marks
 const wordbook = {
   items: (lsGet(LS_WORDS) || []).filter(w => w && typeof w.id === 'string'),
   live() { return this.items.filter(w => !w.deleted); },
@@ -673,7 +680,7 @@ const wordbook = {
   has(lang, word) { return !!this.get(this.key(lang, word)); },
   due() { const now = Date.now(); return this.live().filter(w => (w.due || 0) <= now); },
   persist() { lsSet(LS_WORDS, this.items); },
-  touch(w) { w.updated = Date.now(); w.dirty = true; this.persist(); this.sync(); },
+  touch(w) { w.updated = Date.now(); w.dirty = true; this.persist(); this.sync(); if (paintVocab) paintVocab(); },
   // returns true when the word is new; an existing word only gets its empty fields filled in
   add(e) {
     if (!e.word || !String(e.word).trim()) return false;
@@ -744,7 +751,7 @@ async function syncWords() {
   }
 }
 // the word list and the song list show counts; the flashcard view is left alone so a card doesn't jump
-function refreshWords() { if (state.view === 'words' || state.view === 'list') render(); }
+function refreshWords() { if (paintVocab) paintVocab(); if (state.view === 'words' || state.view === 'list') render(); }
 
 /* ---------------- tap a line -> its words ---------------- */
 const JA_POS = { '名詞': '名词', '動詞': '动词', '形容詞': '形容词', '副詞': '副词', '助詞': '助词', '助動詞': '助动词', '接続詞': '连词', '連体詞': '连体词', '感動詞': '感叹词', '接頭詞': '前缀', 'フィラー': '语气词' };
@@ -1588,10 +1595,10 @@ async function fillNotes(s) {
     ${n.summary ? `<p class="n-summary">${esc(n.summary)}</p>` : ''}
     ${(n.background || []).length ? `<section><h3>背景</h3>${n.background.map(b => `
       <div class="n-bg">${b.heading ? `<h4>${esc(b.heading)}</h4>` : ''}<p>${esc(b.text)}</p></div>`).join('')}</section>` : ''}
-    ${(n.vocab || []).length ? `<section><h3>词汇 <span class="n-count">${n.vocab.length}</span></h3><button class="linkish" id="vocab-all" style="justify-self:start">＋ 全部加入生词本</button><ul class="n-vocab">${n.vocab.map(v => `
+    ${(n.vocab || []).length ? `<section><h3>词汇 <span class="n-count">${n.vocab.length}</span></h3><button class="linkish" id="vocab-all" style="justify-self:start">＋ 全部加入生词本</button><ul class="n-vocab">${n.vocab.map((v, i) => `
       <li>
-        <div class="v-head"><span class="v-word" lang="${s.lang}">${esc(v.word)}</span>${v.reading ? `<span class="v-read">${esc(v.reading)}</span>` : ''}
-          <a class="v-look" href="${look(v.word)}" target="_blank" rel="noopener" data-look="${esc(v.word)}" data-lang="${s.lang === 'en' ? 'en' : esc(s.lang)}" data-text="${esc(v.word)}" data-read="${esc(v.reading || '')}" data-mean="${esc(v.meaning || '')}">查词典</a></div>
+        <div class="v-head"><span class="v-name"><span class="v-word" lang="${s.lang}">${esc(v.word)}</span>${v.reading ? `<span class="v-read">${esc(v.reading)}</span>` : ''}</span>
+          <span class="v-acts"><a class="v-look" href="${look(v.word)}" target="_blank" rel="noopener" data-look="${esc(v.word)}" data-lang="${s.lang === 'en' ? 'en' : esc(s.lang)}" data-text="${esc(v.word)}" data-read="${esc(v.reading || '')}" data-mean="${esc(v.meaning || '')}">查词典</a><button class="v-save" data-i="${i}" aria-pressed="false">☆ 收藏</button></span></div>
         <div class="v-mean">${esc(v.meaning || '')}</div>
         ${v.note ? `<div class="v-note">${esc(v.note)}</div>` : ''}
       </li>`).join('')}</ul></section>` : ''}
@@ -1604,11 +1611,33 @@ async function fillNotes(s) {
     ${(n.sources || []).filter(x => safeUrl(x.url)).length ? `<section class="n-src"><h3>资料来源</h3><ul>${n.sources.filter(x => safeUrl(x.url)).map(x => `<li><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name || x.url)}</a></li>`).join('')}</ul></section>` : ''}
     <p class="hint">${n.updated ? '笔记更新于 ' + esc(n.updated) + '。' : ''}想补充或改哪里，在 Claude 里跟我说。</p>`);
   const all = document.getElementById('vocab-all');
-  if (all) all.onclick = () => {
-    const lang = s.lang === 'en' ? 'en' : s.lang;
-    const added = n.vocab.filter(v => wordbook.add({ lang, word: v.word, text: v.word, reading: v.reading || '', meaning: v.meaning || '', song: s.title || '' })).length;
-    toast(added ? `加入了 ${added} 个词` : '这些词都已经在生词本里了');
+  if (!all) return;
+  const lang = s.lang === 'en' ? 'en' : s.lang;
+  const entry = v => ({ lang, word: v.word, text: v.word, reading: v.reading || '', meaning: v.meaning || '', song: s.title || '' });
+  const saves = [...document.querySelectorAll('.v-save')];
+  paintVocab = () => {
+    if (!document.contains(all)) { paintVocab = null; return; }
+    let left = 0;
+    saves.forEach(b => {
+      const on = wordbook.has(lang, n.vocab[b.dataset.i].word);
+      if (!on) left++;
+      b.setAttribute('aria-pressed', on); b.textContent = on ? '★ 已收藏' : '☆ 收藏';
+    });
+    all.disabled = !left;
+    all.textContent = !left ? '✓ 都在生词本里了' : left < saves.length ? `＋ 剩下 ${left} 个加入生词本` : '＋ 全部加入生词本';
   };
+  saves.forEach(b => b.onclick = () => {
+    const v = n.vocab[b.dataset.i];
+    if (wordbook.has(lang, v.word)) { wordbook.remove(wordbook.key(lang, v.word)); toast('已从生词本移除'); }
+    else { wordbook.add(entry(v)); toast('已加入生词本'); }
+    paintVocab && paintVocab();
+  });
+  all.onclick = () => {
+    const added = n.vocab.filter(v => wordbook.add(entry(v))).length;
+    toast(added ? `加入了 ${added} 个词` : '这些词都已经在生词本里了');
+    paintVocab && paintVocab();
+  };
+  paintVocab();
 }
 
 function renderWords() {
