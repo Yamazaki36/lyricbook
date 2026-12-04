@@ -820,8 +820,13 @@ function wordPanelHTML(words) {
 const SPEECH_LANG = { ja: 'ja-JP', ko: 'ko-KR', en: 'en-US' };
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 if ('speechSynthesis' in window) { speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices(); }
+// iOS: once the mic has been used (recording or speech recognition), Safari can stay in record mode,
+// so the voice and recordings go silent or to the earpiece. Switching the audio session back fixes it (Safari 16.4+).
+function audioMode(type) { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch (e) {} }
 function speak(text, lang, rate = 1) {
   if (!('speechSynthesis' in window)) { toast('这个浏览器不能朗读'); return; }
+  audioMode('playback');
+  if (speechSynthesis.paused) speechSynthesis.resume();
   const L = SPEECH_LANG[lang];
   const voices = speechSynthesis.getVoices();
   const v = voices.find(x => x.lang.replace('_', '-') === L && x.localService) || voices.find(x => x.lang.replace('_', '-') === L);
@@ -907,9 +912,11 @@ function listenOnce(lang, onStart) {
     r.lang = SPEECH_LANG[lang]; r.interimResults = false; r.maxAlternatives = 1; r.continuous = false;
     let done = false;
     r.onstart = () => onStart && onStart(() => r.stop());
-    r.onresult = e => { done = true; resolve([...e.results].map(x => x[0].transcript).join(' ')); };
-    r.onerror = e => { if (!done) { done = true; reject(e.error || 'error'); } };
-    r.onend = () => { if (!done) { done = true; reject('no-speech'); } };
+    const back = () => setTimeout(() => audioMode('playback'), 300);
+    r.onresult = e => { done = true; back(); resolve([...e.results].map(x => x[0].transcript).join(' ')); };
+    r.onerror = e => { back(); if (!done) { done = true; reject(e.error || 'error'); } };
+    r.onend = () => { back(); if (!done) { done = true; reject('no-speech'); } };
+    audioMode('play-and-record');
     r.start();
   });
 }
@@ -924,21 +931,33 @@ const SR_ERR = {
 // recording yourself, kept only in memory on this phone
 let recNow = null, recUrl = '';
 async function startRecording(onStop) {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  audioMode('play-and-record');
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { audioMode('playback'); throw e; }
   const mr = new MediaRecorder(stream);
   const chunks = [];
   mr.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-  mr.onstop = () => {
+  // runs once, from onstop, onerror, or the fallback timer in stopRecording (Safari sometimes never fires onstop)
+  let finished = false;
+  mr._finish = () => {
+    if (finished) return; finished = true;
     stream.getTracks().forEach(t => t.stop());
-    if (recUrl) URL.revokeObjectURL(recUrl);
-    recUrl = URL.createObjectURL(new Blob(chunks, { type: mr.mimeType || 'audio/mp4' }));
-    recNow = null; onStop();
+    if (chunks.length) { if (recUrl) URL.revokeObjectURL(recUrl); recUrl = URL.createObjectURL(new Blob(chunks, { type: mr.mimeType || 'audio/mp4' })); }
+    if (recNow === mr) recNow = null;
+    setTimeout(() => audioMode('playback'), 300);
+    onStop(!!chunks.length);
   };
-  mr.start();
+  mr.onstop = mr._finish; mr.onerror = mr._finish;
+  mr.start(250); // small slices, so something is saved even if the final chunk never arrives
   recNow = mr;
-  setTimeout(() => { if (recNow === mr) mr.stop(); }, 30000);
+  setTimeout(() => { if (recNow === mr) stopRecording(); }, 30000);
 }
-function stopRecording() { if (recNow) recNow.stop(); }
+function stopRecording() {
+  const mr = recNow; if (!mr) return;
+  try { mr.stop(); } catch (e) { mr._finish(); return; }
+  setTimeout(() => mr._finish(), 1500);
+}
 
 function practiceHTML(lang) {
   if (!SPEECH_LANG[lang]) return '';
@@ -967,11 +986,16 @@ function wirePractice(panel, s, orig, roma, words) {
     if (recNow) { stopRecording(); return; }
     if ('speechSynthesis' in window) speechSynthesis.cancel();
     try {
-      await startRecording(() => { rec.textContent = '● 重录'; rec.classList.remove('rec-on'); mine.hidden = false; });
+      await startRecording(ok => { rec.textContent = '● 重录'; rec.classList.remove('rec-on'); if (ok) mine.hidden = false; else toast('这次没录到声音，再录一次'); });
       rec.textContent = '■ 停止'; rec.classList.add('rec-on');
     } catch (e) { toast('录不了音：到 设置 → Safari → 麦克风 里允许这个网页使用麦克风'); }
   };
-  if (mine) mine.onclick = () => { if (recUrl) new Audio(recUrl).play(); };
+  if (mine) mine.onclick = () => {
+    if (!recUrl) return;
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    audioMode('playback');
+    new Audio(recUrl).play().catch(() => toast('录音放不出来，再录一次试试'));
+  };
   const chk = btn('check');
   if (chk) chk.onclick = async () => {
     if (chk.dataset.stop) { if (chk._stop) chk._stop(); return; }
