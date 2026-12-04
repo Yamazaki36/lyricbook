@@ -251,6 +251,12 @@ button { cursor: pointer; }
 .c-line { font-family: var(--f-orig); font-size: 1rem; color: var(--ink); overflow-wrap: anywhere; }
 .c-line mark { background: var(--cue-soft); color: var(--cue); border-radius: 4px; padding: 0 2px; font-weight: 700; }
 .c-zh { font-size: .85rem; }
+.card { position: relative; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+.swipe-tag { position: absolute; top: 14px; font-size: .9rem; font-weight: 700; padding: 4px 10px; border-radius: 8px; border: 2px solid currentColor; opacity: 0; pointer-events: none; }
+.swipe-tag.ok { left: 14px; color: var(--good); transform: rotate(-8deg); }
+.swipe-tag.again { right: 14px; color: var(--warn); transform: rotate(8deg); }
+.swipe-hint { text-align: center; margin-top: 10px; }
+#app { overflow-x: clip; } /* a card swiped off-screen doesn't widen the page */
 .rv-ctx { display: flex; gap: 22px; justify-content: center; margin-top: 14px; }
 .wb-song { border: 0; background: none; padding: 0; font: inherit; color: var(--cue); }
 .stage-bar { display: flex; gap: 8px; margin: 4px 0 10px; }
@@ -1946,7 +1952,8 @@ function renderReview() {
       <h1>抽卡复习</h1>
       <span class="hint">${r.i + 1} / ${r.queue.length}</span>
     </header>
-    <button class="card" id="card" aria-label="${r.flipped ? '卡片背面' : '点一下翻面'}">
+    <button class="card" id="card" aria-label="${r.flipped ? '卡片背面，右滑记住了，左滑还不熟' : '点一下翻面'}">
+      ${r.flipped ? '<span class="swipe-tag ok" aria-hidden="true">记住了</span><span class="swipe-tag again" aria-hidden="true">还不熟</span>' : ''}
       <span class="lang">${LANG_CODE_[w.lang] || ''}</span>
       <span class="c-word" lang="${esc(w.lang)}">${esc(w.text || w.word)}</span>
       ${r.flipped ? `
@@ -1960,6 +1967,7 @@ function renderReview() {
       ${SPEECH_LANG[w.lang] ? '<button class="btn" id="say">▶ 读</button>' : ''}
       ${r.flipped ? '<button class="btn" id="again">还不熟</button><button class="btn primary" id="ok">记住了</button>' : '<button class="btn primary" id="flip">翻面</button>'}
     </div>
+    ${r.flipped ? '<p class="hint swipe-hint">也可以滑卡片：→ 记住了　← 还不熟</p>' : ''}
     ${ctx && (ctx.o || ctx.song) ? `<div class="rv-ctx">
       ${ctx.o && SPEECH_LANG[w.lang] ? '<button class="linkish" id="say-line">▶ 听这句</button>' : ''}
       ${ctx.song ? '<button class="linkish" id="to-song">去歌里看 ›</button>' : ''}
@@ -1976,13 +1984,53 @@ function renderReview() {
   const fb = document.getElementById('flip'); if (fb) fb.onclick = flip;
   const sb = document.getElementById('say'); if (sb) sb.onclick = () => speak(w.text || w.word, w.lang);
   const next = () => { r.i++; r.flipped = false; render(); };
-  const ok = document.getElementById('ok'); if (ok) ok.onclick = () => { wordbook.grade(w.id, true); r.ok++; next(); };
-  const ag = document.getElementById('again');
-  if (ag) ag.onclick = () => {
-    wordbook.grade(w.id, false); r.again++;
-    if (!r.retried[w.id]) { r.retried[w.id] = true; r.queue.push(w.id); } // see it once more at the end of this round
+  let graded = false;
+  const grade = knew => {
+    if (graded) return; graded = true;
+    wordbook.grade(w.id, knew);
+    if (knew) r.ok++;
+    else { r.again++; if (!r.retried[w.id]) { r.retried[w.id] = true; r.queue.push(w.id); } } // see it once more at the end of this round
     next();
   };
+  const ok = document.getElementById('ok'); if (ok) ok.onclick = () => grade(true);
+  const ag = document.getElementById('again'); if (ag) ag.onclick = () => grade(false);
+  if (r.flipped) swipeCard(document.getElementById('card'), grade);
+}
+
+// flipped flashcard: drag it right for 记住了, left for 还不熟. A short drag springs back; vertical moves still scroll.
+function swipeCard(card, grade) {
+  const tagOk = card.querySelector('.swipe-tag.ok'), tagAgain = card.querySelector('.swipe-tag.again');
+  let x0 = null, y0 = 0, dx = 0, dragging = false;
+  const paint = () => {
+    card.style.transform = dx ? `translateX(${dx}px) rotate(${dx / 22}deg)` : '';
+    tagOk.style.opacity = Math.max(0, Math.min(1, dx / 90));
+    tagAgain.style.opacity = Math.max(0, Math.min(1, -dx / 90));
+  };
+  const reset = () => { x0 = null; dragging = false; dx = 0; card.style.transition = 'transform .2s ease-out'; paint(); };
+  card.addEventListener('pointerdown', e => { if (e.button) return; x0 = e.clientX; y0 = e.clientY; dx = 0; dragging = false; card.style.transition = 'none'; });
+  card.addEventListener('pointermove', e => {
+    if (x0 === null) return;
+    const mx = e.clientX - x0, my = e.clientY - y0;
+    if (!dragging) {
+      if (Math.abs(mx) > 10 && Math.abs(mx) > Math.abs(my)) { dragging = true; try { card.setPointerCapture(e.pointerId); } catch (err) {} }
+      else if (Math.abs(my) > 10) { x0 = null; return; } // scrolling, not swiping
+      else return;
+    }
+    e.preventDefault();
+    dx = mx; paint();
+  });
+  card.addEventListener('pointerup', () => {
+    if (x0 === null) return;
+    if (!dragging) { x0 = null; return; }
+    const limit = Math.min(110, card.offsetWidth * 0.28);
+    if (Math.abs(dx) < limit) { reset(); return; }
+    const knew = dx > 0;
+    x0 = null; dragging = false;
+    card.style.transition = 'transform .2s ease-in';
+    dx = (knew ? 1 : -1) * (window.innerWidth + card.offsetWidth); paint();
+    setTimeout(() => grade(knew), 180);
+  });
+  card.addEventListener('pointercancel', reset);
 }
 
 function openEditor(song) {
