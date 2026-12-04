@@ -410,9 +410,21 @@ const PARTICLE = { 'は': 'wa', 'へ': 'e', 'を': 'wo' };
 // does this token belong to the word before it? (auxiliaries, conjunctive particles, suffixes, dependent words)
 // a dependent noun right after a particle starts its own word: "ガキの頃" -> gaki no koro, not gaki nokoro
 function jaAttaches(t, lastPos) {
+  if (t.surface_form === '君') return false; // tagged as the suffix -kun after some words, but in lyrics it's kimi
   if (t.pos === '名詞' && t.pos_detail_1 === '非自立' && lastPos === '助詞') return false;
   return t.pos === '助動詞' || (t.pos === '助詞' && t.pos_detail_1 === '接続助詞') ||
     t.pos_detail_1 === '非自立' || t.pos_detail_1 === '接尾';
+}
+// readings the dictionary gets wrong in lyrics: 君 is kimi (not the suffix kun), 他の is hoka no,
+// 行って is itte (iku, not okonau), 柄じゃない is gara, 格好悪い is sung kakko
+function jaFixReading(t) {
+  const s = t.surface_form;
+  if (s === '君') return 'キミ';
+  if (s === '他') return 'ホカ';
+  if (s === '柄') return 'ガラ';
+  if (s === '格好') return 'カッコ';
+  if (t.basic_form === '行う' && /^行っ/.test(s)) return 'イッ' + s.slice(2);
+  return '';
 }
 function romanizeJaLine(tok, line, ruby, outWords) {
   // each word is a list of segments: kana strings (romanized together, so っ carries over) or ready romaji {r}
@@ -432,7 +444,7 @@ function romanizeJaLine(tok, line, ruby, outWords) {
       if (!rb.base) ri++; else rb.reading = '';
     } else if (t.pos === '助詞' && PARTICLE[surf]) seg = { r: PARTICLE[surf] };
     else if (t.pos === '記号' || !/[぀-ヿ一-鿿々]/.test(surf)) seg = { r: romanizeJa(surf) };
-    else seg = t.reading && t.reading !== '*' ? t.reading : surf;
+    else seg = jaFixReading(t) || (t.reading && t.reading !== '*' ? t.reading : surf);
     const prev = words[words.length - 1];
     const lastSeg = prev && prev[prev.length - 1];
     const attach = prev && (t.pos === '記号' || jaAttaches(t, lastPos) ||
