@@ -247,14 +247,31 @@ button { cursor: pointer; }
 .c-base { font-size: .85rem; color: var(--muted); }
 .c-mean { font-size: 1.05rem; line-height: 1.6; }
 .c-src { font-size: .82rem; color: var(--muted); line-height: 1.6; border-top: 1px solid var(--rule); padding-top: 10px; width: 100%; }
-.c-src span { font-family: var(--f-orig); }
+.c-src { display: grid; gap: 4px; }
+.c-line { font-family: var(--f-orig); font-size: 1rem; color: var(--ink); overflow-wrap: anywhere; }
+.c-line mark { background: var(--cue-soft); color: var(--cue); border-radius: 4px; padding: 0 2px; font-weight: 700; }
+.c-zh { font-size: .85rem; }
+.rv-ctx { display: flex; gap: 22px; justify-content: center; margin-top: 14px; }
+.wb-song { border: 0; background: none; padding: 0; font: inherit; color: var(--cue); }
+.stage-bar { display: flex; gap: 8px; margin: 4px 0 10px; }
+.stage-bar .chip[data-stage="done"][aria-pressed="true"] { border-color: var(--good); color: var(--good); }
+.song-filter { margin-bottom: 10px; }
+.song-filter button { font-size: .82rem; padding: 7px 0; }
+.song-filter button:disabled { opacity: .4; }
+.row-end { display: flex; gap: 8px; align-items: center; }
+.stage-tag { font-size: .72rem; font-weight: 600; border-radius: 6px; padding: 2px 7px; white-space: nowrap; color: var(--cue); background: var(--cue-soft); }
+.stage-tag.done { color: var(--good); background: transparent; border: 1px solid currentColor; }
 .rv-actions { display: flex; gap: 10px; justify-content: center; margin-top: 16px; flex-wrap: wrap; }
 .rv-actions .btn { flex: 1 1 0; max-width: 150px; padding-inline: 10px; }
 .d-star { border: 0; background: var(--sheet); color: var(--cue); border-radius: 999px; height: 34px; padding: 0 12px; font-size: .85rem; font-weight: 600; flex: none; }
 .d-star[aria-pressed="true"] { background: var(--cue); color: var(--paper); }
 
 /* practice bar: listen / record / check */
-.practice { display: flex; flex-wrap: wrap; gap: 8px; }
+.practice, .p-nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.p-nav .chip { font-size: .85rem; }
+.p-nav [data-p="follow"] { margin-inline: auto; }
+.p-nav .chip.rec-on { border-color: var(--warn); color: var(--warn); }
+.chip:disabled { opacity: .35; }
 .practice .chip { font-size: .85rem; }
 .practice .chip.rec-on { border-color: var(--warn); color: var(--warn); }
 .p-result { display: grid; gap: 8px; }
@@ -598,7 +615,7 @@ const state = {
   showR: true, showZ: true, scale: 1, active: -1,
   edit: null, romaTouched: false, confirmDelete: false,
   syncing: false, syncNote: '', lastSync: 0, confirmDisconnect: false, manage: false, confirmDel: null,
-  wbNote: '', wbSynced: 0, wbConfirm: null, review: null,
+  wbNote: '', wbSynced: 0, wbConfirm: null, review: null, filter: 'all', backTo: null,
 };
 
 const LS_KEY = 'lyricbook.v1';
@@ -771,6 +788,55 @@ async function syncWords() {
 // the word list and the song list show counts; the flashcard view is left alone so a card doesn't jump
 function refreshWords() { if (paintVocab) paintVocab(); if (state.view === 'words' || state.view === 'list') render(); }
 
+/* ---------------- song progress: 在练 / 会唱了 ----------------
+   Kept apart from the lyrics (so marking a song doesn't reorder the list or touch songs.json):
+   on the phone (LS_PROG) and in progress.json in the private repo, newest mark per song wins. */
+const LS_PROG = 'lyricbook.progress';
+const PROG_FILE = 'progress.json';
+const STAGES = { learning: '在练', done: '会唱了' };
+const progress = {
+  map: (() => { const m = lsGet(LS_PROG); return m && typeof m === 'object' && !Array.isArray(m) ? m : {}; })(),
+  get(id) { const p = this.map[id]; return p && STAGES[p.stage] ? p.stage : ''; },
+  set(id, stage) { this.map[id] = { stage, updated: Date.now(), dirty: true }; lsSet(LS_PROG, this.map); syncProgress(); },
+};
+let progTimer = null, progChain = Promise.resolve();
+function syncProgress(now) {
+  if (!gh) return;
+  clearTimeout(progTimer);
+  progTimer = setTimeout(() => { progChain = progChain.then(pushProgress, pushProgress).catch(() => {}); }, now ? 0 : 1200);
+}
+async function pushProgress() {
+  if (!gh) return false;
+  for (let attempt = 0; ; attempt++) {
+    let cloud = {}, sha = null;
+    try {
+      const d = await ghFetch('GET', null, gh, PROG_FILE);
+      sha = d.sha;
+      const j = JSON.parse(b64decode(d.content || ''));
+      if (j && j.songs && typeof j.songs === 'object') cloud = j.songs;
+    } catch (e) { if (e.code !== 'no_repo') return false; } // 404 = nothing marked yet
+    const merged = {}; let changed = false;
+    for (const [id, c] of Object.entries(cloud)) if (c && typeof c === 'object') merged[id] = { stage: c.stage || '', updated: c.updated || 0 };
+    for (const [id, l] of Object.entries(progress.map)) {
+      const c = merged[id];
+      if (!c || (l.updated || 0) > (c.updated || 0)) { merged[id] = { stage: l.stage || '', updated: l.updated || 0 }; changed = true; }
+    }
+    if (changed) {
+      const body = { message: '更新学习进度', content: b64encode(JSON.stringify({ songs: merged }, null, 1) + '\n') };
+      if (sha) body.sha = sha;
+      try { await ghFetch('PUT', body, gh, PROG_FILE); }
+      catch (e) { if (e.code === 'conflict' && attempt < 2) continue; return false; }
+    }
+    // marks made on this phone during the sync stay and go up next time
+    const next = {};
+    for (const [id, m] of Object.entries(merged)) { const l = progress.map[id]; next[id] = l && (l.updated || 0) > m.updated ? l : m; }
+    progress.map = next; lsSet(LS_PROG, next);
+    if (Object.values(next).some(x => x.dirty)) syncProgress();
+    if (state.view === 'list') render();
+    return true;
+  }
+}
+
 /* ---------------- tap a line -> its words ---------------- */
 const JA_POS = { '名詞': '名词', '動詞': '动词', '形容詞': '形容词', '副詞': '副词', '助詞': '助词', '助動詞': '助动词', '接続詞': '连词', '連体詞': '连体词', '感動詞': '感叹词', '接頭詞': '前缀', 'フィラー': '语气词' };
 const dictUrl = (word, lang) => `https://dict.youdao.com/result?word=${encodeURIComponent(word)}&lang=${lang}`;
@@ -823,7 +889,7 @@ if ('speechSynthesis' in window) { speechSynthesis.getVoices(); speechSynthesis.
 // iOS: once the mic has been used (recording or speech recognition), Safari can stay in record mode,
 // so the voice and recordings go silent or to the earpiece. Switching the audio session back fixes it (Safari 16.4+).
 function audioMode(type) { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch (e) {} }
-function speak(text, lang, rate = 1) {
+function speak(text, lang, rate = 1, onEnd) {
   if (!('speechSynthesis' in window)) { toast('这个浏览器不能朗读'); return; }
   audioMode('playback');
   if (speechSynthesis.paused) speechSynthesis.resume();
@@ -834,6 +900,13 @@ function speak(text, lang, rate = 1) {
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = L; if (v) u.voice = v; u.rate = rate;
+  if (onEnd) {
+    // Safari sometimes never fires onend: a fallback timer from the line's length
+    let fired = false;
+    const end = () => { if (fired) return; fired = true; clearTimeout(t); onEnd(); };
+    const t = setTimeout(end, 3000 + [...text].length * 450 / rate);
+    u.onend = end; u.onerror = end;
+  }
   speechSynthesis.speak(u);
 }
 
@@ -959,9 +1032,24 @@ function stopRecording() {
   setTimeout(() => mr._finish(), 1500);
 }
 
+// 跟读: read a line, leave a pause to repeat it, move to the next line. One run at a time, across panels.
+let follow = null;
+function stopFollow() {
+  if (!follow) return;
+  clearTimeout(follow.timer); follow = null;
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  document.querySelectorAll('[data-p="follow"]').forEach(b => { b.textContent = '🔁 跟读'; b.classList.remove('rec-on'); });
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopFollow(); });
+
 function practiceHTML(lang) {
   if (!SPEECH_LANG[lang]) return '';
-  return `<div class="practice">
+  return `<div class="p-nav">
+      <button class="chip" data-p="prev">‹ 上一句</button>
+      ${'speechSynthesis' in window ? '<button class="chip" data-p="follow">🔁 跟读</button>' : ''}
+      <button class="chip" data-p="next">下一句 ›</button>
+    </div>
+    <div class="practice">
       <button class="chip" data-p="say">▶ 朗读</button>
       <button class="chip" data-p="slow">▶ 慢速</button>
       ${navigator.mediaDevices && window.MediaRecorder ? '<button class="chip" data-p="rec">● 录我的</button><button class="chip" data-p="mine" hidden>▶ 听我的</button>' : ''}
@@ -970,19 +1058,53 @@ function practiceHTML(lang) {
     <div class="p-result"></div>`;
 }
 // wire the practice bar in a word panel; words = lineWords() result, in the same order as the .word chips
-function wirePractice(panel, s, orig, roma, words) {
+// nav = { i: this line, count: lines in the song, go(i): open another line }
+function wirePractice(panel, s, orig, roma, words, nav) {
   const bar = panel.querySelector('.practice'); if (!bar) return;
   const out = panel.querySelector('.p-result');
   const chips = [...panel.querySelectorAll('.word')];
-  const btn = k => bar.querySelector(`[data-p="${k}"]`);
+  const btn = k => panel.querySelector(`[data-p="${k}"]`);
   // worked out ahead of time: iOS only lets a page speak straight from the tap, not after waiting on something
-  let spoken = orig;
-  if (s.lang === 'ja') jaSpeechText(orig, roma).then(t => { spoken = t; });
-  const sayLine = rate => speak(spoken, s.lang, rate);
+  let spoken = orig, spokenDone = s.lang !== 'ja';
+  const spokenP = s.lang === 'ja' ? jaSpeechText(orig, roma).then(t => { spoken = t; spokenDone = true; }) : Promise.resolve();
+  const sayLine = rate => { stopFollow(); speak(spoken, s.lang, rate); };
   btn('say').onclick = () => sayLine(1);
   btn('slow').onclick = () => sayLine(0.6);
+
+  const pv = btn('prev'), nx = btn('next'), fl = btn('follow');
+  if (pv) { pv.disabled = !nav || nav.i <= 0; pv.onclick = () => { stopFollow(); nav.go(nav.i - 1); }; }
+  if (nx) { nx.disabled = !nav || nav.i >= nav.count - 1; nx.onclick = () => { stopFollow(); nav.go(nav.i + 1); }; }
+  const paintFollow = () => { if (fl) { fl.textContent = follow ? '■ 停止跟读' : '🔁 跟读'; fl.classList.toggle('rec-on', !!follow); } };
+  const runFollow = () => {
+    const run = follow; if (!run || !nav) return;
+    const go = () => {
+      if (follow !== run || !document.body.contains(panel)) return;
+      const t0 = Date.now();
+      speak(spoken, s.lang, 1, () => {
+        if (follow !== run || !document.body.contains(panel)) return;
+        out.innerHTML = '<p class="hint">该你了：跟着念一遍…</p>';
+        run.timer = setTimeout(() => {
+          if (follow !== run) return;
+          if (nav.i >= nav.count - 1) { stopFollow(); toast('跟读到最后一句了'); return; }
+          nav.go(nav.i + 1);
+        }, Math.max(2000, (Date.now() - t0) * 1.3 + 800));
+      });
+    };
+    if (spokenDone) go(); else spokenP.then(go);
+  };
+  paintFollow();
+  if (fl) fl.onclick = () => {
+    if (follow) { stopFollow(); return; }
+    if (recNow) stopRecording();
+    follow = { timer: 0 }; paintFollow();
+    toast('跟读开始：听一句，跟着念，会自动到下一句');
+    runFollow(); // straight from the tap, so iOS lets it speak
+  };
+  if (follow) runFollow();
+
   const rec = btn('rec'), mine = btn('mine');
   if (rec) rec.onclick = async () => {
+    stopFollow();
     if (recNow) { stopRecording(); return; }
     if ('speechSynthesis' in window) speechSynthesis.cancel();
     try {
@@ -991,6 +1113,7 @@ function wirePractice(panel, s, orig, roma, words) {
     } catch (e) { toast('录不了音：到 设置 → Safari → 麦克风 里允许这个网页使用麦克风'); }
   };
   if (mine) mine.onclick = () => {
+    stopFollow();
     if (!recUrl) return;
     if ('speechSynthesis' in window) speechSynthesis.cancel();
     audioMode('playback');
@@ -998,6 +1121,7 @@ function wirePractice(panel, s, orig, roma, words) {
   };
   const chk = btn('check');
   if (chk) chk.onclick = async () => {
+    stopFollow();
     if (chk.dataset.stop) { if (chk._stop) chk._stop(); return; }
     if (recNow) { toast('先停掉录音'); return; }
     if ('speechSynthesis' in window) speechSynthesis.cancel();
@@ -1263,6 +1387,7 @@ async function connect() {
     render();
     syncGitHub();
     wordbook.sync(true);
+    syncProgress(true);
   }
 }
 
@@ -1378,6 +1503,7 @@ function renderGh() {
 }
 
 function render() {
+  stopFollow();
   if (state.view === 'gh') return renderGh();
   if (state.view === 'words') return renderWords();
   if (state.view === 'review') return renderReview();
@@ -1399,6 +1525,14 @@ function renderList() {
   const restoreDraft = keepOpen ? keepOpen.value : '';
   const backupOpen = !!document.querySelector('details.backup[open]');
   const pending = state.songs.filter(s => s.dirty).length + (lsGet(LS_DEL) || []).length;
+  const counts = { learning: 0, done: 0 };
+  for (const x of own) { const st = progress.get(x.id); if (st) counts[st]++; }
+  const filter = counts[state.filter] || state.filter === 'none' ? state.filter : 'all';
+  const shown = showExample || filter === 'all' ? items : items.filter(x => (progress.get(x.id) || 'none') === filter);
+  const filterBar = !state.manage && (counts.learning || counts.done) ? `<div class="seg song-filter" role="group" aria-label="按进度筛选">
+      ${[['all', '全部', own.length], ['learning', '在练', counts.learning], ['done', '会唱了', counts.done], ['none', '没标', own.length - counts.learning - counts.done]]
+        .map(([k, t, n]) => `<button type="button" data-filter="${k}" aria-pressed="${filter === k}" ${n || k === 'all' ? '' : 'disabled'}>${t} ${n}</button>`).join('')}
+    </div>` : '';
   let syncLine = '';
   if (state.store !== 'cloud') {
     if (!gh) syncLine = `<div class="gh-card"><span>歌词现在只存在手机里。连上 GitHub 后会存进你的私有仓库，换手机、清缓存都不丢。</span><button class="btn" id="gh-connect">连接 GitHub</button></div>`;
@@ -1424,18 +1558,20 @@ function renderList() {
       <span class="meta"><div class="t">生词本</div><div class="a">${n ? `${n} 个词${d ? ` · 该复习 ${d} 个` : ' · 今天复习完了'}` : '查词时点「☆ 收藏」，词会存到这里'}</div></span>
       <span aria-hidden="true" style="color:var(--muted)">›</span>
     </button>`; })()}
+    ${filterBar}
     <ul class="songs">
       ${state.manage && own.length ? own.map(s => `
         <li class="song-row manage-row">
           <span class="lang">${LANG_CODE[s.lang] || 'KO'}</span>
           <span class="meta"><div class="t">${esc(s.title || '未命名')}</div><div class="a">${esc(s.artist || '')}</div></span>
           <button class="del-btn ${state.confirmDel === s.id ? 'sure' : ''}" data-id="${esc(s.id)}">${state.confirmDel === s.id ? '确认删除' : '删除'}</button>
-        </li>`).join('') : items.map(s => `
+        </li>`).join('') : shown.map(s => { const st = s.example ? '' : progress.get(s.id); return `
         <li><button class="song-row" data-id="${esc(s.id)}">
           <span class="lang">${LANG_CODE[s.lang] || 'KO'}</span>
           <span class="meta"><div class="t">${esc(s.title || '未命名')}</div><div class="a">${esc(s.artist || '')}</div></span>
-          ${s.example ? '<span class="tag">示例</span>' : '<span aria-hidden="true" style="color:var(--muted)">›</span>'}
-        </button></li>`).join('')}
+          ${s.example ? '<span class="tag">示例</span>' : `<span class="row-end">${st ? `<span class="stage-tag ${st}">${st === 'done' ? '✓ 会唱' : '在练'}</span>` : ''}<span aria-hidden="true" style="color:var(--muted)">›</span></span>`}
+        </button></li>`; }).join('')}
+      ${!state.manage && !shown.length && items.length ? '<li class="hint" style="padding:12px 2px">这一栏还没有歌。打开一首歌，在歌名下面点「在练」或「会唱了」。</li>' : ''}
     </ul>
     ${showExample ? '<p class="note" style="margin-top:12px">点「粘贴一首歌」，把找到的歌词整段贴进去，带着介绍文字也没关系。原文、中文会自动挑出来，罗马音自动生成。你存了第一首之后，示例就不显示了。</p>' : ''}
     <details class="backup">
@@ -1474,10 +1610,11 @@ function renderList() {
     if (!state.songs.length) state.manage = false;
     render(); toast('已删除《' + ((s && s.title) || '未命名') + '》');
   });
+  app.querySelectorAll('.song-filter button').forEach(b => b.onclick = () => { state.filter = b.dataset.filter; render(); });
   app.querySelectorAll('button.song-row[data-id]').forEach(b => b.onclick = () => { // not the word book entry, which shares the row style
     const id = b.dataset.id;
     state.current = id === 'example' ? EXAMPLE : state.songs.find(s => s.id === id);
-    state.view = 'read'; state.active = -1; render(); window.scrollTo(0, 0);
+    state.view = 'read'; state.active = -1; state.backTo = null; render(); window.scrollTo(0, 0);
   });
   document.getElementById('add').onclick = () => { state.view = 'paste'; render(); window.scrollTo(0, 0); };
   document.getElementById('copy-backup').onclick = () => {
@@ -1569,6 +1706,10 @@ function renderReader() {
     </div>
     <h2 class="song-title">${esc(s.title || '未命名')}</h2>
     <p class="song-artist">${esc(s.artist || '')}${s.example ? ' · 示例歌词是自带的，不能编辑' : ''}</p>
+    ${showTabs ? `<div class="stage-bar" role="group" aria-label="学习进度">
+      <button class="chip" data-stage="learning" aria-pressed="${progress.get(s.id) === 'learning'}">在练</button>
+      <button class="chip" data-stage="done" aria-pressed="${progress.get(s.id) === 'done'}">✓ 会唱了</button>
+    </div>` : ''}
     <div class="lyrics ${state.showR ? '' : 'hide-r'} ${state.showZ ? '' : 'hide-z'}">
       ${lines.length ? lines.map(l => l === null ? '<div class="stanza-gap"></div>' : `
         <button class="line ${l.i === state.active ? 'on' : ''}" data-i="${l.i}" aria-expanded="${l.i === state.active}">
@@ -1578,7 +1719,14 @@ function renderReader() {
         </button>`).join('') : '<p class="empty-lyrics">这首还没有歌词，点右上角「编辑」贴进去。</p>'}
     </div>
     <p class="note" style="margin-top:20px">点一句歌词，会拆成一个个词，点词能查中文意思。</p>`}`;
-  document.getElementById('back').onclick = () => { state.view = 'list'; render(); window.scrollTo(0, 0); };
+  if (state.backTo === 'words') { const bk = document.getElementById('back'); bk.textContent = '‹ 生词本'; bk.setAttribute('aria-label', '返回生词本'); }
+  document.getElementById('back').onclick = () => { state.view = state.backTo || 'list'; state.backTo = null; render(); window.scrollTo(0, 0); };
+  app.querySelectorAll('.stage-bar button').forEach(b => b.onclick = () => {
+    const st = progress.get(s.id) === b.dataset.stage ? '' : b.dataset.stage;
+    progress.set(s.id, st);
+    app.querySelectorAll('.stage-bar button').forEach(x => x.setAttribute('aria-pressed', x.dataset.stage === st));
+    toast(st === 'done' ? '标成「会唱了」🎉' : st ? '标成「在练」' : '取消了标记');
+  });
   const e = document.getElementById('edit'); if (e) e.onclick = () => openEditor(s);
   const sd = document.getElementById('save-draft'); if (sd) sd.onclick = saveDraft;
   const fd = document.getElementById('fix-draft'); if (fd) fd.onclick = () => openEditor(s);
@@ -1609,17 +1757,28 @@ function renderReader() {
     const li = lines.find(x => x && x.i === +b.dataset.i);
     try {
       const words = await lineWords(lineText, s.lang);
+      if (!document.body.contains(panel)) return;
       panel.innerHTML = practiceHTML(s.lang) + wordPanelHTML(words);
-      wirePractice(panel, s, lineText, li ? li.r : '', words);
+      wirePractice(panel, s, lineText, li ? li.r : '', words, { i: +b.dataset.i, count: lineCount, go: i => selectLine(i, true) });
     } catch (err) { panel.innerHTML = '<p class="hint warn">日语词典没加载上，检查网络后再点一次这句。</p>'; }
   };
-  app.querySelectorAll('.line').forEach(b => b.onclick = () => {
-    const i = +b.dataset.i; state.active = state.active === i ? -1 : i;
+  const lineCount = lines.filter(Boolean).length;
+  const selectLine = (i, scroll) => {
+    state.active = i;
     app.querySelectorAll('.word-panel').forEach(p => p.remove());
-    app.querySelectorAll('.line').forEach(x => { const on = +x.dataset.i === state.active; x.classList.toggle('on', on); x.setAttribute('aria-expanded', on); });
-    if (state.active === i) openPanel(b);
+    app.querySelectorAll('.line').forEach(x => { const on = +x.dataset.i === i; x.classList.toggle('on', on); x.setAttribute('aria-expanded', on); });
+    const b = app.querySelector(`.line[data-i="${i}"]`);
+    if (i < 0 || !b) return;
+    openPanel(b);
+    if (scroll) window.scrollTo({ top: b.getBoundingClientRect().top + window.scrollY - 90, behavior: 'smooth' });
+  };
+  app.querySelectorAll('.line').forEach(b => b.onclick = () => {
+    stopFollow();
+    const i = +b.dataset.i;
+    selectLine(state.active === i ? -1 : i);
   });
-  const act = app.querySelector('.line.on'); if (act) openPanel(act);
+  const act = app.querySelector('.line.on');
+  if (act) { openPanel(act); if (state.scrollToActive) { state.scrollToActive = false; requestAnimationFrame(() => window.scrollTo(0, act.getBoundingClientRect().top + window.scrollY - 90)); } }
 }
 
 async function fillNotes(s) {
@@ -1682,6 +1841,30 @@ async function fillNotes(s) {
   paintVocab();
 }
 
+// where a saved word comes from: the line it was saved from, or else the first line of its song that has it
+function wordContext(w) {
+  const song = w.song ? state.songs.find(x => (x.title || '') === w.song) : null;
+  const lines = song ? buildLines(song).filter(Boolean) : [];
+  const low = x => w.lang === 'en' ? String(x).toLowerCase() : String(x);
+  const needles = [...new Set([w.text, w.word].filter(Boolean).map(x => String(x).trim()))];
+  if (w.lang === 'ja' && w.word && w.word.length >= 2 && /[うくぐすつぬぶむるい]$/.test(w.word)) needles.push(w.word.slice(0, -1)); // 会う → 会い
+  const has = (o, n) => low(o).includes(low(n));
+  let l = w.line ? lines.find(x => x.o === String(w.line).trim()) : null;
+  if (!l && !w.line) for (const n of needles) { l = lines.find(x => has(x.o, n)); if (l) break; }
+  const o = l ? l.o : String(w.line || '').trim();
+  if (!o) return song ? { song, o: '', z: '', r: '', i: -1, hit: '' } : null;
+  return { song, o, z: l ? l.z : '', r: l ? l.r : '', i: l ? l.i : -1, hit: needles.find(n => has(o, n)) || '' };
+}
+function markWord(o, hit, lang) {
+  const k = hit ? (lang === 'en' ? o.toLowerCase().indexOf(hit.toLowerCase()) : o.indexOf(hit)) : -1;
+  if (k < 0) return esc(o);
+  return esc(o.slice(0, k)) + '<mark>' + esc(o.slice(k, k + hit.length)) + '</mark>' + esc(o.slice(k + hit.length));
+}
+function openSongAt(song, i, from) {
+  state.current = song; state.view = 'read'; state.tab = 'lyrics'; state.active = i; state.backTo = from; state.scrollToActive = i >= 0;
+  render(); if (i < 0) window.scrollTo(0, 0);
+}
+
 function renderWords() {
   const list = wordbook.live().sort((a, b) => (b.added || 0) - (a.added || 0));
   const due = wordbook.due().length;
@@ -1705,7 +1888,7 @@ function renderWords() {
         ${w.text && w.text !== w.word ? `<div class="c-base" style="text-align:left">原形 ${esc(w.word)}</div>` : ''}
         <div class="v-mean">${w.meaning ? esc(w.meaning) : '<span class="hint">还没有释义，点「查」</span>'}</div>
         <div class="wb-src">
-          ${w.song ? `<span>《${esc(w.song)}》</span>` : ''}
+          ${w.song ? (state.songs.some(x => x.title === w.song) ? `<button class="wb-song" data-song="${esc(w.id)}">《${esc(w.song)}》›</button>` : `<span>《${esc(w.song)}》</span>`) : ''}
           <span class="wb-dots" title="熟练度">${dots(w.level)}</span>
           <span class="wb-acts">
             ${SPEECH_LANG[w.lang] ? `<button data-say="${esc(w.id)}">▶ 读</button>` : ''}
@@ -1724,6 +1907,10 @@ function renderWords() {
   const rd = document.getElementById('rv-due'); if (rd) rd.onclick = () => start(wordbook.due().map(w => w.id));
   const ra = document.getElementById('rv-all'); if (ra) ra.onclick = () => start(wordbook.live().map(w => w.id).sort(() => Math.random() - 0.5).slice(0, 20));
   app.querySelectorAll('[data-say]').forEach(b => b.onclick = () => { const w = wordbook.get(b.dataset.say); if (w) speak(w.text || w.word, w.lang); });
+  app.querySelectorAll('.wb-song').forEach(b => b.onclick = () => {
+    const w = wordbook.get(b.dataset.song); const c = w && wordContext(w);
+    if (c && c.song) openSongAt(c.song, c.i, 'words');
+  });
   app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
     const id = b.dataset.del;
     if (state.wbConfirm !== id) { state.wbConfirm = id; render(); return; }
@@ -1752,6 +1939,7 @@ function renderReview() {
   }
   const w = wordbook.get(r.queue[r.i]);
   const LANG_CODE_ = { ko: 'KO', ja: 'JA', en: 'EN' };
+  const ctx = r.flipped ? wordContext(w) : null;
   app.innerHTML = `
     <header class="bar">
       <button class="icon-btn" id="back">‹ 生词本</button>
@@ -1765,13 +1953,23 @@ function renderReview() {
         ${w.reading ? `<span class="c-read">${esc(w.reading)}</span>` : ''}
         ${w.text && w.text !== w.word ? `<span class="c-base">原形 ${esc(w.word)}</span>` : ''}
         <span class="c-mean">${w.meaning ? esc(w.meaning) : '还没有释义'}</span>
-        ${w.song || w.line ? `<span class="c-src">${w.song ? `《${esc(w.song)}》` : ''}${w.line ? `<br><span lang="${esc(w.lang)}">${esc(w.line)}</span>` : ''}</span>` : ''}`
+        ${ctx ? `<span class="c-src">${w.song ? `《${esc(w.song)}》` : ''}${ctx.o ? `<span class="c-line" lang="${esc(w.lang)}">${markWord(ctx.o, ctx.hit, w.lang)}</span>` : ''}${ctx.z ? `<span class="c-zh">${esc(ctx.z)}</span>` : ''}</span>` : ''}`
       : '<span class="hint">先想想读音和意思，再点卡片翻面</span>'}
     </button>
     <div class="rv-actions">
       ${SPEECH_LANG[w.lang] ? '<button class="btn" id="say">▶ 读</button>' : ''}
       ${r.flipped ? '<button class="btn" id="again">还不熟</button><button class="btn primary" id="ok">记住了</button>' : '<button class="btn primary" id="flip">翻面</button>'}
-    </div>`;
+    </div>
+    ${ctx && (ctx.o || ctx.song) ? `<div class="rv-ctx">
+      ${ctx.o && SPEECH_LANG[w.lang] ? '<button class="linkish" id="say-line">▶ 听这句</button>' : ''}
+      ${ctx.song ? '<button class="linkish" id="to-song">去歌里看 ›</button>' : ''}
+    </div>` : ''}`;
+  if (ctx && ctx.o) {
+    let lineSpoken = ctx.o;
+    if (w.lang === 'ja') jaSpeechText(ctx.o, ctx.r).then(t => { lineSpoken = t; });
+    const sl = document.getElementById('say-line'); if (sl) sl.onclick = () => speak(lineSpoken, w.lang);
+  }
+  const ts = document.getElementById('to-song'); if (ts) ts.onclick = () => { state.review = null; openSongAt(ctx.song, ctx.i, 'words'); };
   document.getElementById('back').onclick = back;
   const flip = () => { if (!r.flipped) { r.flipped = true; render(); } };
   document.getElementById('card').onclick = flip;
@@ -1970,6 +2168,8 @@ function saveErr(err) {
 
 render();
 connect();
+// offline copy of the page and the Japanese dictionary (sw.js)
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
 </body>
 </html>
