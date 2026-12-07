@@ -152,6 +152,8 @@ button { cursor: pointer; }
 .line:hover { background: var(--sheet); }
 .line.on { background: var(--cue-soft); }
 .o { font-family: var(--f-orig); font-weight: 700; font-size: calc(1.22rem * var(--scale)); line-height: 1.4; overflow-wrap: anywhere; }
+.o rt { font-size: .56em; font-weight: 500; color: var(--cue); letter-spacing: 0; }
+.o:has(ruby) { line-height: 1.9; }
 .r { font-family: var(--f-roma); font-size: calc(.86rem * var(--scale)); color: var(--cue); letter-spacing: .01em; overflow-wrap: anywhere; }
 .r .kanji { background: var(--warn-soft); color: var(--warn); border-radius: 4px; padding: 0 2px; font-family: var(--f-orig); }
 .z { font-size: calc(.95rem * var(--scale)); color: var(--muted); overflow-wrap: anywhere; }
@@ -656,8 +658,9 @@ function lsGet(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); 
 function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
 
 const prefs = lsGet(LS_PREF);
-if (prefs) { state.showR = prefs.showR !== false; state.showZ = prefs.showZ !== false; state.scale = prefs.scale || 1; }
-function savePrefs() { lsSet(LS_PREF, { showR: state.showR, showZ: state.showZ, scale: state.scale }); }
+state.showK = true;
+if (prefs) { state.showR = prefs.showR !== false; state.showZ = prefs.showZ !== false; state.showK = prefs.showK !== false; state.scale = prefs.scale || 1; }
+function savePrefs() { lsSet(LS_PREF, { showR: state.showR, showZ: state.showZ, showK: state.showK, scale: state.scale }); }
 
 let coll = null; // db collection for this viewer
 
@@ -1307,7 +1310,7 @@ document.addEventListener('click', e => {
   if (s && !s.example && (state.view === 'read')) ctx.song = s.title || '';
   const panel = a.closest('.word-panel');
   const lineEl = panel && panel.previousElementSibling && panel.previousElementSibling.querySelector('.o');
-  if (lineEl) ctx.line = lineEl.textContent;
+  if (lineEl) ctx.line = lineEl.dataset.o || lineEl.textContent;
   openDict({ ...a.dataset, ...ctx });
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDict(); });
@@ -1712,6 +1715,59 @@ function renderRoma(r) {
   return esc(r).replace(/[一-鿿々]+/g, m => `<span class="kanji" title="汉字读音待补">${m}</span>`);
 }
 
+/* ---------------- furigana: hiragana over the kanji, like a textbook ----------------
+   Readings come from the dictionary, except where the page's romaji says otherwise (her edits, furigana from the paste):
+   then that word is read the way the romaji line reads it, so the two lines never disagree. */
+const RE_KANJI = /[一-鿿々〆ヶ]/;
+function rubyWord(surf, kana) {
+  if (!RE_KANJI.test(surf) || !kana) return esc(surf);
+  kana = toHira(kana);
+  let core = surf, pre = '', suf = '';
+  const isKana = c => /[぀-ヿ]/.test(c);
+  while (core && kana && isKana(core[core.length - 1]) && toHira(core[core.length - 1]) === kana[kana.length - 1]) { suf = core[core.length - 1] + suf; core = core.slice(0, -1); kana = kana.slice(0, -1); }
+  while (core && kana && isKana(core[0]) && toHira(core[0]) === kana[0]) { pre += core[0]; core = core.slice(1); kana = kana.slice(1); }
+  if (!core || !kana || toHira(core) === kana) return esc(surf);
+  // kana between kanji: 思い出 -> 思(おも)い出(で)
+  const parts = core.match(/[一-鿿々〆ヶ]+|[^一-鿿々〆ヶ]+/g);
+  if (parts.length > 1) {
+    const re = new RegExp('^' + parts.map(p => RE_KANJI.test(p) ? '(.+?)' : toHira(p).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('') + '$');
+    const m = kana.match(re);
+    if (m) { let g = 1; return esc(pre) + parts.map(p => RE_KANJI.test(p) ? `<ruby>${esc(p)}<rt>${esc(m[g++])}</rt></ruby>` : esc(p)).join('') + esc(suf); }
+  }
+  return esc(pre) + `<ruby>${esc(core)}<rt>${esc(kana)}</rt></ruby>` + esc(suf);
+}
+function furiHTML(tok, line, roma) {
+  const words = []; romanizeJaLine(tok, line, null, words);
+  const norm = x => (x || '').toLowerCase().replace(/[^a-z]/g, '');
+  const R = (roma || '').split(/\s+/).filter(x => norm(x));
+  const useR = R.length === words.filter(w => norm(w.roma)).length;
+  const readOf = surf => jaTokens(tok, surf).map(t => jaFixReading(t) || (t.reading && t.reading !== '*' ? t.reading : t.surface_form)).join('');
+  let out = '', pos = 0, k = 0;
+  for (const w of words) {
+    const at = line.indexOf(w.surf, pos);
+    if (at < 0) continue;
+    out += esc(line.slice(pos, at));
+    let kana = '';
+    if (norm(w.roma)) { const r = R[k++]; if (useR && r && norm(r) !== norm(w.roma)) kana = romaToKana(r); }
+    out += RE_KANJI.test(w.surf) ? rubyWord(w.surf, kana || readOf(w.surf)) : esc(w.surf);
+    pos = at + w.surf.length;
+  }
+  return out + esc(line.slice(pos));
+}
+const furiCache = new Map();
+async function addFurigana(lines) {
+  let tok;
+  try { tok = await loadTokenizer(); } catch (e) { return; }
+  for (const l of lines) {
+    if (!l || !RE_KANJI.test(l.o)) continue;
+    const el = app.querySelector(`.line[data-i="${l.i}"] .o`);
+    if (!el || el.dataset.o !== l.o) return; // the page moved on
+    const key = l.o + '\u0000' + l.r;
+    if (!furiCache.has(key)) { try { furiCache.set(key, furiHTML(tok, l.o, l.r)); } catch (e) { furiCache.set(key, esc(l.o)); } }
+    el.innerHTML = furiCache.get(key);
+  }
+}
+
 function renderReader() {
   const s = state.current;
   if (!s) { state.view = 'list'; return render(); }
@@ -1744,6 +1800,7 @@ function renderReader() {
     <p class="song-artist">${esc(s.artist || '')}</p>
     <div class="notes" id="notes-box"><p class="hint">正在打开笔记…</p></div>` : `
     <div class="tools">
+      ${s.lang === 'ja' ? `<button class="chip" id="t-k" aria-pressed="${state.showK}">假名</button>` : ''}
       ${isEn ? '' : `<button class="chip" id="t-r" aria-pressed="${state.showR}">罗马音</button>`}
       <button class="chip" id="t-z" aria-pressed="${state.showZ}">中文</button>
       <span class="spacer"></span>
@@ -1759,7 +1816,7 @@ function renderReader() {
     <div class="lyrics ${state.showR ? '' : 'hide-r'} ${state.showZ ? '' : 'hide-z'}">
       ${lines.length ? lines.map(l => l === null ? '<div class="stanza-gap"></div>' : `
         <button class="line ${l.i === state.active ? 'on' : ''}" data-i="${l.i}" aria-expanded="${l.i === state.active}">
-          <span class="o" lang="${s.lang}">${esc(l.o)}</span>
+          <span class="o" lang="${s.lang}" data-o="${esc(l.o)}">${esc(l.o)}</span>
           ${!isEn && l.r ? `<span class="r">${renderRoma(l.r)}</span>` : ''}
           ${l.z ? `<span class="z">${esc(l.z)}</span>` : ''}
         </button>`).join('') : '<p class="empty-lyrics">这首还没有歌词，点右上角「编辑」贴进去。</p>'}
@@ -1794,6 +1851,9 @@ function renderReader() {
   };
   app.querySelectorAll('.reader-tabs button').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; state.active = -1; render(); });
   if (tab === 'notes') { fillNotes(s); return; }
+  const tk = document.getElementById('t-k');
+  if (tk) tk.onclick = () => { state.showK = !state.showK; savePrefs(); render(); };
+  if (s.lang === 'ja' && state.showK) addFurigana(lines);
   const tr = document.getElementById('t-r');
   if (tr) tr.onclick = () => { state.showR = !state.showR; savePrefs(); render(); };
   document.getElementById('t-z').onclick = () => { state.showZ = !state.showZ; savePrefs(); render(); };
@@ -1806,7 +1866,7 @@ function renderReader() {
     panel.className = 'word-panel';
     panel.innerHTML = `<p class="hint">${s.lang === 'ja' ? '正在分词…（第一次要加载日语词典）' : '正在分词…'}</p>`;
     b.after(panel);
-    const lineText = b.querySelector('.o').textContent;
+    const lineText = b.querySelector('.o').dataset.o;
     const li = lines.find(x => x && x.i === +b.dataset.i);
     try {
       const words = await lineWords(lineText, s.lang);
