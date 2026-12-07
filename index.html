@@ -1399,7 +1399,13 @@ const store = {
     }
   },
 };
-function sortSongs() { state.songs.sort((a, b) => (b.updated || 0) - (a.updated || 0)); }
+// newest added first, and the order stays put when a song is edited: ids from newId() carry the time they were made
+function addedAt(song) {
+  const m = /^s([0-9a-z]{6,10})[0-9a-z]{5}$/.exec(song.id || '');
+  const t = m ? parseInt(m[1], 36) : NaN;
+  return t > 1.6e12 && t < 4e12 ? t : (song.updated || 0);
+}
+function sortSongs() { state.songs.sort((a, b) => addedAt(b) - addedAt(a)); }
 // other views stay as they are while a sync runs; the list shows the sync state
 function refreshStatus() { if (state.view === 'list') render(); }
 function newId() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
