@@ -440,9 +440,25 @@ function jaAttaches(t, lastPos) {
 }
 // readings the dictionary gets wrong in lyrics: 君 is kimi (not the suffix kun), 他の is hoka no,
 // 行って is itte (iku, not okonau), 柄じゃない is gara, 格好悪い is sung kakko
+// words the dictionary cuts in two and reads the wrong way: 二|人 -> ni nin. Joined back before reading.
+const JA_JOIN = { '二人': 'フタリ', '一人': 'ヒトリ', '何時': 'イツ' };
+function jaTokens(tok, line) {
+  const out = [];
+  for (const t of tok.tokenize(line)) {
+    const prev = out[out.length - 1];
+    const both = prev && prev.surface_form + t.surface_form;
+    if (prev && JA_JOIN[both] && !prev._joined) { out[out.length - 1] = { ...prev, surface_form: both, basic_form: both, reading: JA_JOIN[both], pronunciation: JA_JOIN[both], pos: '名詞', _joined: true }; continue; }
+    out.push(t);
+  }
+  return out;
+}
 function jaFixReading(t) {
   const s = t.surface_form;
   if (s === '君') return 'キミ';
+  if (s === '二人') return 'フタリ';
+  if (s === '一人') return 'ヒトリ';
+  if (s === '何時') return 'イツ';
+  if (s === '身体') return 'カラダ';
   if (s === '他') return 'ホカ';
   if (s === '柄') return 'ガラ';
   if (s === '格好') return 'カッコ';
@@ -454,7 +470,7 @@ function romanizeJaLine(tok, line, ruby, outWords) {
   // furigana from the source (ruby, in order) beats the dictionary's reading
   const words = [], surfs = [];
   let ri = 0, lastPos = '';
-  for (const t of tok.tokenize(line)) {
+  for (const t of jaTokens(tok, line)) {
     const surf = t.surface_form;
     if (/^\s+$/.test(surf)) continue;
     let seg;
@@ -507,6 +523,8 @@ function cleanPaste(text) {
     .split('\n')
     .filter(l => !/^\s*\[[a-zA-Z]+:[^\]]*\]\s*$/.test(l))
     .map(l => l.replace(/^\s*(\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\])+\s*/, '').replace(/\s+$/, ''))
+    // a translation line that lost its line break: "中文句子。日本語の歌詞" -> two lines
+    .map(l => l.replace(/^([^\u3040-\u30ff。]{4,}。)\s*(?=.*[\u3040-\u30ff])/, '$1\n'))
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -857,7 +875,7 @@ async function lineWords(line, lang) {
   const tok = await loadTokenizer();
   const words = [];
   let lastPos = '';
-  for (const t of tok.tokenize(line)) {
+  for (const t of jaTokens(tok, line)) {
     const surf = t.surface_form;
     if (/^\s+$/.test(surf) || t.pos === '記号') continue;
     const prev = words[words.length - 1];
@@ -974,7 +992,7 @@ async function soundsOf(text, lang) {
   if (lang === 'en') return (text.toLowerCase().match(/[a-z']+/g) || []);
   if (lang === 'ko') return [...text.replace(/[^가-힣]/g, '')];
   const tok = await loadTokenizer();
-  return [...toHira(tok.tokenize(text).map(t => t.reading && t.reading !== '*' ? t.reading : t.surface_form).join('')).replace(/[^ぁ-ゖ]/g, '')];
+  return [...toHira(jaTokens(tok, text).map(t => t.reading && t.reading !== '*' ? t.reading : t.surface_form).join('')).replace(/[^ぁ-ゖ]/g, '')];
 }
 async function scoreReading(words, heard, lang) {
   const unitsOf = w => lang === 'en' ? [w.look] : lang === 'ko' ? [...w.text.replace(/[^가-힣]/g, '')] : [...toHira(w.kana || w.text).replace(/[^ぁ-ゖ]/g, '')];
