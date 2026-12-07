@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>网易云跳转测试</title>
+<style>
+html { color-scheme: light dark; }
+body { font: 16px/1.5 system-ui, -apple-system, "PingFang SC", sans-serif; margin: 0; padding: 20px 18px 60px; max-width: 520px; margin-inline: auto; }
+h1 { font-size: 1.2rem; margin: 0 0 6px; }
+p { color: #888; font-size: .9rem; margin: 0 0 16px; }
+a { display: flex; gap: 12px; align-items: center; padding: 14px 16px; margin-bottom: 10px; border: 1.5px solid #c9a27a; border-radius: 14px; color: inherit; text-decoration: none; }
+b { font-size: 1.3rem; color: #c9a27a; min-width: 1.6em; }
+code { font-size: .72rem; color: #888; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>网易云跳转测试（临时页）</h1>
+<p>每个按钮都会搜「空も飛べるはず スピッツ」。点一个，回来再点下一个，记下哪个号码能直接搜出这首歌。</p>
+<div id="list"></div>
+<script>
+const q = encodeURIComponent('空も飛べるはず スピッツ');
+const web = encodeURIComponent('https://music.163.com/#/search/m/?type=1&s=' + decodeURIComponent(q));
+const links = [
+  'orpheus://search?keyword=' + q,
+  'orpheus://search?q=' + q,
+  'orpheus://search?s=' + q,
+  'orpheus://search/' + q,
+  'orpheus://nm/search?keyword=' + q,
+  'orpheus://openurl?url=' + web,
+  'orpheuswidget://search?keyword=' + q,
+  'https://y.music.163.com/m/search?keyword=' + q,
+  'https://music.163.com/m/search?keyword=' + q,
+];
+document.getElementById('list').innerHTML = links.map((u, i) =>
+  `<a href="${u}"><b>${i + 1}</b><code>${u.replace(/</g, '&lt;')}</code></a>`).join('');
+</script>
+</body>
+</html>
