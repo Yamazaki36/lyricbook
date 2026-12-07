@@ -143,6 +143,7 @@ button { cursor: pointer; }
 .tools .spacer { flex: 1; }
 .song-title { font-family: var(--f-display); font-weight: 700; font-size: 1.85rem; line-height: 1.15; margin: 16px 0 2px; text-wrap: balance; overflow-wrap: anywhere; }
 .song-artist { color: var(--muted); margin: 0 0 8px; }
+.listen { color: var(--cue); font-size: .85rem; font-weight: 600; text-decoration: none; margin-left: 6px; white-space: nowrap; }
 .lyrics { display: grid; gap: 4px; }
 .stanza-gap { height: 18px; }
 .line {
@@ -739,7 +740,7 @@ const LS_WORDS = 'lyricbook.words';
 const WB_FILE = 'words.json';
 const REVIEW_DAYS = [0, 1, 2, 4, 7, 15, 30];
 const DAY = 86400000;
-const WB_FIELDS = ['id', 'lang', 'word', 'text', 'reading', 'meaning', 'song', 'line', 'added', 'level', 'due', 'updated', 'deleted'];
+const WB_FIELDS = ['id', 'lang', 'word', 'text', 'reading', 'meaning', 'song', 'songId', 'line', 'added', 'level', 'due', 'updated', 'deleted'];
 const cleanWord = w => { const o = {}; for (const k of WB_FIELDS) if (w[k] !== undefined && w[k] !== null) o[k] = w[k]; return o; };
 let paintVocab = null; // set while a song's notes are on screen, repaints the saved marks
 const wordbook = {
@@ -758,12 +759,12 @@ const wordbook = {
     const old = this.items.find(w => w.id === id);
     if (old && !old.deleted) {
       let ch = false;
-      for (const k of ['meaning', 'reading', 'song', 'line']) if (!old[k] && e[k]) { old[k] = e[k]; ch = true; }
+      for (const k of ['meaning', 'reading', 'song', 'songId', 'line']) if (!old[k] && e[k]) { old[k] = e[k]; ch = true; }
       if (ch) this.touch(old);
       return false;
     }
     const now = Date.now();
-    const w = { id, lang: e.lang, word: String(e.word).trim(), text: e.text || e.word, reading: e.reading || '', meaning: e.meaning || '', song: e.song || '', line: e.line || '', added: now, level: 0, due: now };
+    const w = { id, lang: e.lang, word: String(e.word).trim(), text: e.text || e.word, reading: e.reading || '', meaning: e.meaning || '', song: e.song || '', songId: e.songId || '', line: e.line || '', added: now, level: 0, due: now };
     if (old) this.items.splice(this.items.indexOf(old), 1);
     this.items.unshift(w);
     this.touch(w);
@@ -1263,7 +1264,7 @@ async function openDict(w) {
   paintStar();
   star.onclick = () => {
     if (wordbook.has(w.lang, head)) { wordbook.remove(wordbook.key(w.lang, head)); toast('已从生词本移除'); }
-    else { wordbook.add({ lang: w.lang, word: head, text: w.text || head, reading, meaning, song: w.song || '', line: w.line || '' }); toast('已加入生词本'); }
+    else { wordbook.add({ lang: w.lang, word: head, text: w.text || head, reading, meaning, song: w.song || '', songId: w.songId || '', line: w.line || '' }); toast('已加入生词本'); }
     paintStar();
   };
   document.body.append(back, sh);
@@ -1289,7 +1290,7 @@ async function openDict(w) {
     const wasSaved = wordbook.has(w.lang, head);
     if (wasSaved) wordbook.remove(wordbook.key(w.lang, head));
     head = stem;
-    if (wasSaved) wordbook.add({ lang: w.lang, word: head, text: w.text || head, reading, meaning, song: w.song || '', line: w.line || '' });
+    if (wasSaved) wordbook.add({ lang: w.lang, word: head, text: w.text || head, reading, meaning, song: w.song || '', songId: w.songId || '', line: w.line || '' });
     paintStar();
   }
   if (!meaning) {
@@ -1307,7 +1308,7 @@ document.addEventListener('click', e => {
   e.preventDefault(); e.stopPropagation();
   const ctx = {};
   const s = state.current;
-  if (s && !s.example && (state.view === 'read')) ctx.song = s.title || '';
+  if (s && !s.example && (state.view === 'read')) { ctx.song = s.title || ''; ctx.songId = s.id; }
   const panel = a.closest('.word-panel');
   const lineEl = panel && panel.previousElementSibling && panel.previousElementSibling.querySelector('.o');
   if (lineEl) ctx.line = lineEl.dataset.o || lineEl.textContent;
@@ -1768,6 +1769,13 @@ async function addFurigana(lines) {
   }
 }
 
+// search NetEase for the song: the original title without the Chinese note in brackets, plus the singer
+function songQuery(s) {
+  const strip = x => String(x || '').replace(/[（(][^）)]*[）)]/g, ' ').replace(/\s+/g, ' ').trim();
+  return [strip(s.title), strip(s.artist)].filter(Boolean).join(' ');
+}
+const neteaseUrl = s => 'https://music.163.com/#/search/m/?type=1&s=' + encodeURIComponent(songQuery(s));
+
 function renderReader() {
   const s = state.current;
   if (!s) { state.view = 'list'; return render(); }
@@ -1808,7 +1816,7 @@ function renderReader() {
       <button class="chip" id="sz+" aria-label="字大一点">A＋</button>
     </div>
     <h2 class="song-title">${esc(s.title || '未命名')}</h2>
-    <p class="song-artist">${esc(s.artist || '')}${s.example ? ' · 示例歌词是自带的，不能编辑' : ''}</p>
+    <p class="song-artist">${esc(s.artist || '')}${s.example ? ' · 示例歌词是自带的，不能编辑' : ` <a class="listen" id="listen" href="${esc(neteaseUrl(s))}" target="_blank" rel="noopener">♪ 去网易云听</a>`}</p>
     ${showTabs ? `<div class="stage-bar" role="group" aria-label="学习进度">
       <button class="chip" data-stage="learning" aria-pressed="${progress.get(s.id) === 'learning'}">在练</button>
       <button class="chip" data-stage="done" aria-pressed="${progress.get(s.id) === 'done'}">✓ 会唱了</button>
@@ -1851,6 +1859,9 @@ function renderReader() {
   };
   app.querySelectorAll('.reader-tabs button').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; state.active = -1; render(); });
   if (tab === 'notes') { fillNotes(s); return; }
+  const ls = document.getElementById('listen');
+  // the search page sometimes opens on the home screen instead: the name is on the clipboard to paste there
+  if (ls) ls.addEventListener('click', () => { try { navigator.clipboard.writeText(songQuery(s)).then(() => toast('歌名已复制，网易云里没搜到就粘贴搜索'), () => {}); } catch (e) {} });
   const tk = document.getElementById('t-k');
   if (tk) tk.onclick = () => { state.showK = !state.showK; savePrefs(); render(); };
   if (s.lang === 'ja' && state.showK) addFurigana(lines);
@@ -1927,7 +1938,7 @@ async function fillNotes(s) {
   const all = document.getElementById('vocab-all');
   if (!all) return;
   const lang = s.lang === 'en' ? 'en' : s.lang;
-  const entry = v => ({ lang, word: v.word, text: v.word, reading: v.reading || '', meaning: v.meaning || '', song: s.title || '' });
+  const entry = v => ({ lang, word: v.word, text: v.word, reading: v.reading || '', meaning: v.meaning || '', song: s.title || '', songId: s.id });
   const saves = [...document.querySelectorAll('.v-save')];
   paintVocab = () => {
     if (!document.contains(all)) { paintVocab = null; return; }
@@ -1954,9 +1965,16 @@ async function fillNotes(s) {
   paintVocab();
 }
 
+// the song a word was saved from: by id; older words only know the title, which may have been renamed since
+// ("白线流" -> "空も飛べるはず（白线流）"), so a title that contains the old one counts too
+function songOf(w) {
+  if (w.songId) { const s = state.songs.find(x => x.id === w.songId); if (s) return s; }
+  if (!w.song) return null;
+  return state.songs.find(x => (x.title || '') === w.song) || state.songs.find(x => (x.title || '').includes(w.song)) || null;
+}
 // where a saved word comes from: the line it was saved from, or else the first line of its song that has it
 function wordContext(w) {
-  const song = w.song ? state.songs.find(x => (x.title || '') === w.song) : null;
+  const song = songOf(w);
   const lines = song ? buildLines(song).filter(Boolean) : [];
   const low = x => w.lang === 'en' ? String(x).toLowerCase() : String(x);
   const needles = [...new Set([w.text, w.word].filter(Boolean).map(x => String(x).trim()))];
@@ -2001,7 +2019,7 @@ function renderWords() {
         ${w.text && w.text !== w.word ? `<div class="c-base" style="text-align:left">原形 ${esc(w.word)}</div>` : ''}
         <div class="v-mean">${w.meaning ? esc(w.meaning) : '<span class="hint">还没有释义，点「查」</span>'}</div>
         <div class="wb-src">
-          ${w.song ? (state.songs.some(x => x.title === w.song) ? `<button class="wb-song" data-song="${esc(w.id)}">《${esc(w.song)}》›</button>` : `<span>《${esc(w.song)}》</span>`) : ''}
+          ${(() => { const sg = songOf(w); return sg ? `<button class="wb-song" data-song="${esc(w.id)}">《${esc(sg.title || w.song)}》›</button>` : w.song ? `<span>《${esc(w.song)}》</span>` : ''; })()}
           <span class="wb-dots" title="熟练度">${dots(w.level)}</span>
           <span class="wb-acts">
             ${SPEECH_LANG[w.lang] ? `<button data-say="${esc(w.id)}">▶ 读</button>` : ''}
@@ -2067,7 +2085,7 @@ function renderReview() {
         ${w.reading ? `<span class="c-read">${esc(w.reading)}</span>` : ''}
         ${w.text && w.text !== w.word ? `<span class="c-base">原形 ${esc(w.word)}</span>` : ''}
         <span class="c-mean">${w.meaning ? esc(w.meaning) : '还没有释义'}</span>
-        ${ctx ? `<span class="c-src">${w.song ? `《${esc(w.song)}》` : ''}${ctx.o ? `<span class="c-line" lang="${esc(w.lang)}">${markWord(ctx.o, ctx.hit, w.lang)}</span>` : ''}${ctx.z ? `<span class="c-zh">${esc(ctx.z)}</span>` : ''}</span>` : ''}`
+        ${ctx ? `<span class="c-src">${ctx.song || w.song ? `《${esc(ctx.song ? ctx.song.title : w.song)}》` : ''}${ctx.o ? `<span class="c-line" lang="${esc(w.lang)}">${markWord(ctx.o, ctx.hit, w.lang)}</span>` : ''}${ctx.z ? `<span class="c-zh">${esc(ctx.z)}</span>` : ''}</span>` : ''}`
       : '<span class="hint">先想想读音和意思，再点卡片翻面</span>'}
     </button>
     <div class="rv-actions">
