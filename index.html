@@ -273,10 +273,18 @@ button { cursor: pointer; }
 .d-star[aria-pressed="true"] { background: var(--cue); color: var(--paper); }
 
 /* practice bar: listen / record / check */
-.practice, .p-nav { display: flex; flex-wrap: wrap; gap: 8px; }
-.p-nav .chip { font-size: .85rem; }
-.p-nav [data-p="follow"] { margin-inline: auto; }
-.p-nav .chip.rec-on { border-color: var(--warn); color: var(--warn); }
+.practice { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.practice::-webkit-scrollbar { display: none; }
+.practice .chip { flex: none; padding: 4px 11px; }
+.line-bar {
+  position: fixed; left: 50%; transform: translateX(-50%); z-index: 6;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: min(440px, calc(100% - 24px));
+  display: flex; justify-content: space-between; gap: 8px; padding: 8px;
+  background: var(--sheet); border: 1px solid var(--rule); border-radius: 999px; box-shadow: 0 6px 24px rgba(0,0,0,.18);
+}
+.line-bar .chip { font-size: .88rem; padding: 7px 14px; background: var(--paper); }
+.line-bar .chip.rec-on { border-color: var(--warn); color: var(--warn); }
+#app.bar-on { padding-bottom: calc(90px + env(safe-area-inset-bottom, 0px)); }
 .chip:disabled { opacity: .35; }
 .practice .chip { font-size: .85rem; }
 .practice .chip.rec-on { border-color: var(--warn); color: var(--warn); }
@@ -900,7 +908,7 @@ function wordPanelHTML(words) {
       ${w.roma ? `<span class="w-roma">${esc(w.roma)}</span>` : ''}
       ${w.pos || w.base ? `<span class="w-pos">${esc([w.pos, w.base ? '原形 ' + w.base : ''].filter(Boolean).join(' · '))}</span>` : ''}
     </a>`).join('')}</div>
-    <p class="hint">点词看中文释义（来自有道词典）。「测发音」请念出来，不要唱。</p>`;
+`;
 }
 
 /* ---------------- practice: listen, record yourself, check what the phone heard ----------------
@@ -1084,16 +1092,11 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) stopF
 
 function practiceHTML(lang) {
   if (!SPEECH_LANG[lang]) return '';
-  return `<div class="p-nav">
-      <button class="chip" data-p="prev">‹ 上一句</button>
-      ${'speechSynthesis' in window ? '<button class="chip" data-p="follow">🔁 跟读</button>' : ''}
-      <button class="chip" data-p="next">下一句 ›</button>
-    </div>
-    <div class="practice">
-      <button class="chip" data-p="say">▶ 朗读</button>
-      <button class="chip" data-p="slow">▶ 慢速</button>
-      ${navigator.mediaDevices && window.MediaRecorder ? '<button class="chip" data-p="rec">● 录我的</button><button class="chip" data-p="mine" hidden>▶ 听我的</button>' : ''}
-      ${SR ? '<button class="chip" data-p="check">🎤 测发音</button>' : ''}
+  return `<div class="practice">
+      <button class="chip" data-p="say" aria-label="朗读">▶ 读</button>
+      <button class="chip" data-p="slow" aria-label="慢速朗读">▶ 慢</button>
+      ${navigator.mediaDevices && window.MediaRecorder ? '<button class="chip" data-p="rec" aria-label="录我的">● 录</button><button class="chip" data-p="mine" aria-label="听我的录音" hidden>▶ 我的</button>' : ''}
+      ${SR ? '<button class="chip" data-p="check" aria-label="测发音">🎤 测</button>' : ''}
     </div>
     <div class="p-result"></div>`;
 }
@@ -1111,7 +1114,9 @@ function wirePractice(panel, s, orig, roma, words, nav) {
   btn('say').onclick = () => sayLine(1);
   btn('slow').onclick = () => sayLine(0.6);
 
-  const pv = btn('prev'), nx = btn('next'), fl = btn('follow');
+  const lb = document.getElementById('line-bar');
+  const nb = k => lb && lb.querySelector(`[data-p="${k}"]`);
+  const pv = nb('prev'), nx = nb('next'), fl = nb('follow');
   if (pv) { pv.disabled = !nav || nav.i <= 0; pv.onclick = () => { stopFollow(); nav.go(nav.i - 1); }; }
   if (nx) { nx.disabled = !nav || nav.i >= nav.count - 1; nx.onclick = () => { stopFollow(); nav.go(nav.i + 1); }; }
   const paintFollow = () => { if (fl) { fl.textContent = follow ? '■ 停止跟读' : '🔁 跟读'; fl.classList.toggle('rec-on', !!follow); } };
@@ -1149,7 +1154,7 @@ function wirePractice(panel, s, orig, roma, words, nav) {
     if ('speechSynthesis' in window) speechSynthesis.cancel();
     try {
       await startRecording(ok => { rec.textContent = '● 重录'; rec.classList.remove('rec-on'); if (ok) mine.hidden = false; else toast('这次没录到声音，再录一次'); });
-      rec.textContent = '■ 停止'; rec.classList.add('rec-on');
+      rec.textContent = '■ 停'; rec.classList.add('rec-on');
     } catch (e) { toast('录不了音：到 设置 → Safari → 麦克风 里允许这个网页使用麦克风'); }
   };
   if (mine) mine.onclick = () => {
@@ -1167,8 +1172,8 @@ function wirePractice(panel, s, orig, roma, words, nav) {
     if ('speechSynthesis' in window) speechSynthesis.cancel();
     chips.forEach(c => c.classList.remove('hit', 'miss'));
     out.innerHTML = '<p class="hint">在听…把这句念出来，念完停一下（念，不要唱）。</p>';
-    chk.textContent = '■ 读完了'; chk.dataset.stop = '1'; chk.classList.add('rec-on');
-    const reset = () => { chk.textContent = '🎤 测发音'; delete chk.dataset.stop; chk.classList.remove('rec-on'); chk._stop = null; };
+    chk.textContent = '■ 念完了'; chk.dataset.stop = '1'; chk.classList.add('rec-on');
+    const reset = () => { chk.textContent = '🎤 测'; delete chk.dataset.stop; chk.classList.remove('rec-on'); chk._stop = null; };
     let heard;
     try { heard = await listenOnce(s.lang, stop => { chk._stop = stop; }); }
     catch (err) { reset(); out.innerHTML = `<p class="hint warn">${esc(SR_ERR[err] || '语音识别出错了（' + err + '），再试一次。')}</p>`; return; }
@@ -1544,6 +1549,7 @@ function renderGh() {
 
 function render() {
   stopFollow();
+  app.classList.remove('bar-on');
   if (state.view === 'gh') return renderGh();
   if (state.view === 'words') return renderWords();
   if (state.view === 'review') return renderReview();
@@ -1758,7 +1764,12 @@ function renderReader() {
           ${l.z ? `<span class="z">${esc(l.z)}</span>` : ''}
         </button>`).join('') : '<p class="empty-lyrics">这首还没有歌词，点右上角「编辑」贴进去。</p>'}
     </div>
-    <p class="note" style="margin-top:20px">点一句歌词，会拆成一个个词，点词能查中文意思。</p>`}`;
+    <p class="note" style="margin-top:20px">点一句歌词，会拆成一个个词，点词能查中文意思（有道词典）。「🎤 测」是测发音：对着手机念出来，不要唱。</p>
+    <div class="line-bar" id="line-bar" hidden>
+      <button class="chip" data-p="prev">‹ 上一句</button>
+      ${'speechSynthesis' in window ? '<button class="chip" data-p="follow">🔁 跟读</button>' : ''}
+      <button class="chip" data-p="next">下一句 ›</button>
+    </div>`}`;
   if (state.backTo === 'words') { const bk = document.getElementById('back'); bk.textContent = '‹ 生词本'; bk.setAttribute('aria-label', '返回生词本'); }
   document.getElementById('back').onclick = () => { state.view = state.backTo || 'list'; state.backTo = null; render(); window.scrollTo(0, 0); };
   app.querySelectorAll('.stage-bar button').forEach(b => b.onclick = () => {
@@ -1789,6 +1800,8 @@ function renderReader() {
   document.getElementById('sz-').onclick = () => { state.scale = Math.max(.8, +(state.scale - .1).toFixed(2)); savePrefs(); render(); };
   document.getElementById('sz+').onclick = () => { state.scale = Math.min(1.8, +(state.scale + .1).toFixed(2)); savePrefs(); render(); };
   const openPanel = async (b) => {
+    const lb = document.getElementById('line-bar'); if (lb) lb.hidden = false;
+    app.classList.add('bar-on');
     const panel = document.createElement('div');
     panel.className = 'word-panel';
     panel.innerHTML = `<p class="hint">${s.lang === 'ja' ? '正在分词…（第一次要加载日语词典）' : '正在分词…'}</p>`;
@@ -1808,7 +1821,7 @@ function renderReader() {
     app.querySelectorAll('.word-panel').forEach(p => p.remove());
     app.querySelectorAll('.line').forEach(x => { const on = +x.dataset.i === i; x.classList.toggle('on', on); x.setAttribute('aria-expanded', on); });
     const b = app.querySelector(`.line[data-i="${i}"]`);
-    if (i < 0 || !b) return;
+    if (i < 0 || !b) { const lb = document.getElementById('line-bar'); if (lb) lb.hidden = true; app.classList.remove('bar-on'); return; }
     openPanel(b);
     if (scroll) window.scrollTo({ top: b.getBoundingClientRect().top + window.scrollY - 90, behavior: 'smooth' });
   };
