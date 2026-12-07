@@ -913,9 +913,20 @@ if ('speechSynthesis' in window) { speechSynthesis.getVoices(); speechSynthesis.
 // iOS: once the mic has been used (recording or speech recognition), Safari can stay in record mode,
 // so the voice and recordings go silent or to the earpiece. Switching the audio session back fixes it (Safari 16.4+).
 function audioMode(type) { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch (e) {} }
+// after the mic: iOS can keep the phone-call route (quiet, earpiece-level) even once the type reads 'playback'.
+// Going through 'auto' makes Safari set the route up again; done once the mic is off, and again before the next sound.
+let micUsed = false;
+function audioAfterMic() {
+  micUsed = true;
+  setTimeout(() => { audioMode('auto'); setTimeout(() => audioMode('playback'), 150); }, 500);
+}
+function audioForPlayback() {
+  if (micUsed) { micUsed = false; audioMode('auto'); }
+  audioMode('playback');
+}
 function speak(text, lang, rate = 1, onEnd) {
   if (!('speechSynthesis' in window)) { toast('这个浏览器不能朗读'); return; }
-  audioMode('playback');
+  audioForPlayback();
   if (speechSynthesis.paused) speechSynthesis.resume();
   const L = SPEECH_LANG[lang];
   const voices = speechSynthesis.getVoices();
@@ -1009,7 +1020,8 @@ function listenOnce(lang, onStart) {
     r.lang = SPEECH_LANG[lang]; r.interimResults = false; r.maxAlternatives = 1; r.continuous = false;
     let done = false;
     r.onstart = () => onStart && onStart(() => r.stop());
-    const back = () => setTimeout(() => audioMode('playback'), 300);
+    let backed = false;
+    const back = () => { if (!backed) { backed = true; audioAfterMic(); } };
     r.onresult = e => { done = true; back(); resolve([...e.results].map(x => x[0].transcript).join(' ')); };
     r.onerror = e => { back(); if (!done) { done = true; reject(e.error || 'error'); } };
     r.onend = () => { back(); if (!done) { done = true; reject('no-speech'); } };
@@ -1030,8 +1042,12 @@ let recNow = null, recUrl = '';
 async function startRecording(onStop) {
   audioMode('play-and-record');
   let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch (e) { audioMode('playback'); throw e; }
+  // no echo cancellation / noise suppression: with them on, iOS switches to call-style audio and turns everything down
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
+  catch (e) {
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (e2) { audioMode('playback'); throw e2; }
+  }
   const mr = new MediaRecorder(stream);
   const chunks = [];
   mr.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
@@ -1042,7 +1058,7 @@ async function startRecording(onStop) {
     stream.getTracks().forEach(t => t.stop());
     if (chunks.length) { if (recUrl) URL.revokeObjectURL(recUrl); recUrl = URL.createObjectURL(new Blob(chunks, { type: mr.mimeType || 'audio/mp4' })); }
     if (recNow === mr) recNow = null;
-    setTimeout(() => audioMode('playback'), 300);
+    audioAfterMic();
     onStop(!!chunks.length);
   };
   mr.onstop = mr._finish; mr.onerror = mr._finish;
@@ -1140,7 +1156,7 @@ function wirePractice(panel, s, orig, roma, words, nav) {
     stopFollow();
     if (!recUrl) return;
     if ('speechSynthesis' in window) speechSynthesis.cancel();
-    audioMode('playback');
+    audioForPlayback();
     new Audio(recUrl).play().catch(() => toast('录音放不出来，再录一次试试'));
   };
   const chk = btn('check');
