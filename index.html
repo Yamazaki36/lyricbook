@@ -2412,8 +2412,27 @@ async function checkUpdate() {
 }
 document.getElementById('update-go').onclick = () => { stopFollow(); location.replace(location.pathname); };
 document.getElementById('update-x').onclick = () => { updDismissed = true; document.getElementById('update-bar').hidden = true; };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
-addEventListener('pageshow', e => { if (e.persisted) checkUpdate(); });
+// Pull edits made elsewhere (Safari, another phone) when the page comes back to the front. The home-screen app is
+// resumed rather than reloaded, so without this it kept showing the lyrics from when it was first opened.
+// Skipped while editing or pasting: she often switches out to copy lyrics and comes back mid-edit.
+let pullLast = Date.now();
+async function pullOnFront() {
+  if (!gh || state.store !== 'local' || document.hidden || Date.now() - pullLast < 20000) return;
+  if (!['list', 'read', 'words', 'review'].includes(state.view)) return;
+  pullLast = Date.now();
+  for (const k of Object.keys(notesCache)) delete notesCache[k];   // notes written overnight show up on next open
+  const cur = state.view === 'read' && state.current && !state.current.example && !state.current.draft ? state.current : null;
+  const before = cur && JSON.stringify(clean(cur));
+  await syncGitHub();
+  wordbook.sync(true); syncProgress(true);
+  if (cur && state.view === 'read' && state.current && state.current.id === cur.id && JSON.stringify(clean(state.current)) !== before) {
+    const y = scrollY; render(); scrollTo(0, y);
+    toast('这首歌在别处改过，已经换成新的');
+  }
+}
+const onFront = () => { checkUpdate(); pullOnFront(); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) onFront(); });
+addEventListener('pageshow', e => { if (e.persisted) onFront(); });
 setTimeout(checkUpdate, 3000);
 // offline copy of the page and the Japanese dictionary (sw.js)
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
