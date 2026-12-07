@@ -1780,7 +1780,9 @@ function songQuery(s) {
   const strip = x => String(x || '').replace(/[（(][^）)]*[）)]/g, ' ').replace(/\s+/g, ' ').trim();
   return [strip(s.title), strip(s.artist)].filter(Boolean).join(' ');
 }
-const neteaseUrl = s => 'https://music.163.com/#/search/m/?type=1&s=' + encodeURIComponent(songQuery(s));
+// the app's own link (orpheus://): the web search page stays in Safari. NetEase publishes no search link for the app,
+// so this one is a guess; the song name also goes to the clipboard, to paste into the app's search if it lands on the home screen
+const neteaseUrl = s => 'orpheus://search?keyword=' + encodeURIComponent(songQuery(s));
 
 function renderReader() {
   const s = state.current;
@@ -1822,7 +1824,7 @@ function renderReader() {
       <button class="chip" id="sz+" aria-label="字大一点">A＋</button>
     </div>
     <h2 class="song-title">${esc(s.title || '未命名')}</h2>
-    <p class="song-artist">${esc(s.artist || '')}${s.example ? ' · 示例歌词是自带的，不能编辑' : ` <a class="listen" id="listen" href="${esc(neteaseUrl(s))}" target="_blank" rel="noopener">♪ 去网易云听</a>`}</p>
+    <p class="song-artist">${esc(s.artist || '')}${s.example ? ' · 示例歌词是自带的，不能编辑' : ` <a class="listen" id="listen" href="${esc(neteaseUrl(s))}">♪ 去网易云听</a>`}</p>
     ${showTabs ? `<div class="stage-bar" role="group" aria-label="学习进度">
       <button class="chip" data-stage="learning" aria-pressed="${progress.get(s.id) === 'learning'}">在练</button>
       <button class="chip" data-stage="done" aria-pressed="${progress.get(s.id) === 'done'}">✓ 会唱了</button>
@@ -1867,7 +1869,7 @@ function renderReader() {
   if (tab === 'notes') { fillNotes(s); return; }
   const ls = document.getElementById('listen');
   // the search page sometimes opens on the home screen instead: the name is on the clipboard to paste there
-  if (ls) ls.addEventListener('click', () => { try { navigator.clipboard.writeText(songQuery(s)).then(() => toast('歌名已复制，网易云里没搜到就粘贴搜索'), () => {}); } catch (e) {} });
+  if (ls) ls.addEventListener('click', () => { try { navigator.clipboard.writeText(songQuery(s)).then(() => toast('歌名已复制，网易云没直接搜到的话，在搜索框粘贴就行'), () => {}); } catch (e) {} });
   const tk = document.getElementById('t-k');
   if (tk) tk.onclick = () => { state.showK = !state.showK; savePrefs(); render(); };
   if (s.lang === 'ja' && state.showK) addFurigana(lines);
