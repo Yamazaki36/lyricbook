@@ -1884,9 +1884,18 @@ function renderReader() {
       if (!document.body.contains(panel)) return;
       panel.innerHTML = practiceHTML(s.lang) + wordPanelHTML(words);
       wirePractice(panel, s, lineText, li ? li.r : '', words, { i: +b.dataset.i, count: lineCount, go: i => selectLine(i, true) });
+      reveal(b, panel);
     } catch (err) { panel.innerHTML = '<p class="hint warn">日语词典没加载上，检查网络后再点一次这句。</p>'; }
   };
   const lineCount = lines.filter(Boolean).length;
+  // the panel opened below the screen edge or under the bottom bar: scroll just enough to show it, never past the line itself
+  const reveal = (b, panel) => {
+    const room = window.innerHeight - 96;
+    const over = panel.getBoundingClientRect().bottom - room;
+    const upTo = b.getBoundingClientRect().top - 72; // keep the line below the sticky header
+    const by = Math.min(over, upTo);
+    if (by > 0) window.scrollBy({ top: by, behavior: 'smooth' });
+  };
   const selectLine = (i, scroll) => {
     state.active = i;
     app.querySelectorAll('.word-panel').forEach(p => p.remove());
@@ -1899,7 +1908,11 @@ function renderReader() {
   app.querySelectorAll('.line').forEach(b => b.onclick = () => {
     stopFollow();
     const i = +b.dataset.i;
+    // closing the panel of a line above would pull this line up off the screen: keep it where it was tapped
+    const before = b.getBoundingClientRect().top;
     selectLine(state.active === i ? -1 : i);
+    const shift = b.getBoundingClientRect().top - before;
+    if (shift) window.scrollBy(0, shift);
   });
   const act = app.querySelector('.line.on');
   if (act) { openPanel(act); if (state.scrollToActive) { state.scrollToActive = false; requestAnimationFrame(() => window.scrollTo(0, act.getBoundingClientRect().top + window.scrollY - 90)); } }
